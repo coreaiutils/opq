@@ -1,11 +1,17 @@
-# Adding a Backend
+# Backends
 
-`opq` stores secrets through a `Backend` interface (`backend.go`). It ships two
-platform backends: the Linux Secret Service backend (libsecret over D-Bus via
-`99designs/keyring`) and the macOS `keychain-vault` backend (an AES-256-GCM encrypted
-local vault in `vault.go` keyed by a single open-ACL master key in the login Keychain
-via `keychain_master_darwin.go`). The interface is shaped so additional backends drop in
-without touching anything else.
+`opq` stores secrets through a `Backend` interface (`backend.go`) and ships three:
+
+| `--backend` / `$OPQ_BACKEND` | Storage | Mode |
+| --- | --- | --- |
+| `keyring` (default) | Platform keyring: Linux Secret Service (libsecret over D-Bus) or macOS `keychain-vault` (AES-256-GCM encrypted local vault in `vault.go` keyed by a login Keychain master key) | read-write |
+| `vault` | HashiCorp Vault KV v2 (thin `net/http` client, no SDK) | read-write |
+| `proton-pass` | Proton Pass, via the official `pass-cli` binary | read-only |
+
+Pick a backend per invocation with `--backend <name>` or the `OPQ_BACKEND` env var (the
+flag wins). Unset means `keyring`. An unknown name is a hard error: `opq` never silently
+falls back to a less secure store. Redaction and the subprocess sandbox are independent of
+the backend, so the core "an AI never sees plaintext" guarantee holds for all three.
 
 ## The interface
 
@@ -19,37 +25,70 @@ type Backend interface {
 }
 ```
 
-Contract notes. Return `ErrSecretNotFound` for misses, so `errors.Is(err,
-ErrSecretNotFound)` works at the call site; the TTL/revocation layer and the MCP not-found
-collapse both depend on this. `List` returns the raw keyspace, including companion
-`meta/<name>` policy items, and callers handle those deliberately (see
-[TTL Internals](../security/ttl-revocation.md)), so a new backend should not hide them.
-`Get` returns a `memguard`-backed `*Buffer`, not raw bytes: move the secret into the
-buffer (which wipes the source) and never log or copy it.
+Contract notes. Return `ErrSecretNotFound` for misses, so `errors.Is(err, ErrSecretNotFound)`
+works at the call site; the TTL/revocation layer and the MCP not-found collapse depend on
+it. A read-only backend returns `ErrBackendReadOnly` from `Set`/`Delete`. `List()` returns
+the raw keyspace, including companion `meta/<name>` policy items, and callers handle those
+deliberately (see [TTL Internals](../security/ttl-revocation.md)), so a new backend should
+not hide them. Values move through `*Buffer` (memguard-locked); a backend wipes any transient
+plaintext copy it makes and never logs a value.
 
-## Wiring it in
+## HashiCorp Vault
 
-`OpenDefaultBackend` is implemented per-OS in build-tagged files (`backend_linux.go`,
-`backend_darwin.go`, `backend_other.go`); the shared `keyringBackend` wrapper and the
-`Backend` interface live in `backend.go`. Each platform opens `99designs/keyring`
-restricted to a single entry in the `AllowedBackends` allowlist. Keep the allowlist tight,
-and never silently fall back to an unencrypted file store: a backend that writes plaintext
-to disk would void the threat model. If the chosen backend is unavailable, fail loudly
-rather than degrading to an insecure one (the macOS file returns an actionable error when
-the Keychain backend is missing because the build had CGO disabled).
+Reads and writes a KV **v2** mount. Configure with the standard `VAULT_ADDR`, `VAULT_TOKEN`,
+and optional `VAULT_NAMESPACE`, plus `OPQ_VAULT_MOUNT` (default `secret`) and
+`OPQ_VAULT_PREFIX` (default `opq`). Each secret lives at `<mount>/<prefix>/<name>` with the
+value base64'd under a single `value` field, so binary values round-trip. `revoke`, `prune`,
+and `delete` destroy **all** versions (`DELETE …/metadata/…`), not a recoverable soft delete.
+The mount must be KV v2; v1 is unsupported. `VAULT_ADDR` must be `https://` (over plaintext
+the token and values would cross the network in the clear); set
+`OPQ_VAULT_ALLOW_INSECURE_HTTP=1` to permit an `http://` endpoint such as a localhost dev
+server.
 
-## What's planned
+## Proton Pass (read-only)
 
-Proton Pass (v2) needs a CLI/API shim. `pass`, file-based, and KWallet backends are
-already reachable through the underlying `99designs/keyring` library; flip them on by
-editing the relevant platform file's `AllowedBackends`, keeping the allowlist warning above
-in mind for the file-based store.
+Reads secrets you manage in the Proton Pass app by shelling out to the official
+[`pass-cli`](https://protonpass.github.io/pass-cli/). `get`, `list`, `exec`, and
+`run_with_secrets` work; `set`, `revoke`, `prune`, and `--ttl` return a read-only error
+(manage items in the Pass app instead). Configure with `OPQ_PROTON_VAULT` (required — the
+vault name to read), `OPQ_PROTON_FIELD` (default `password`), and optionally
+`OPQ_PROTON_PASS_CLI` (the binary path). Authenticate `pass-cli` first, e.g.
+`PROTON_PASS_PERSONAL_ACCESS_TOKEN=… pass-cli login`; `opq` does not manage that session.
+Requires a paid Proton plan. Because policy items can't be written, a Proton secret has no
+TTL/revocation. opq addresses items by title, so each title must be unique within the vault;
+if two items share a title, opq refuses to return either (rename one in the Pass app). Only
+titles matching opq's secret-name rules (`[A-Za-z0-9_.-]`, no spaces) can be referenced by
+`get`/`exec`; others are listed but not addressable. A
+value that ends in a newline can't round-trip through `pass-cli --field`; store such a value
+in the keyring or Vault instead.
+
+## Credential hygiene
+
+The secret credentials `opq` reads to reach a backend — `VAULT_TOKEN`,
+`PROTON_PASS_PERSONAL_ACCESS_TOKEN`, `PROTON_PASS_ENCRYPTION_KEY` — are scrubbed from the
+environment of any child `opq exec` spawns, so a subprocess can't read them from `$VAULT_TOKEN`
+and exfiltrate the master key to the whole store. Non-secret config (`VAULT_ADDR`, …) is left
+in place. The MCP `run_with_secrets` child already starts from an empty parent environment.
+
+## Wiring in a new backend
+
+Selection lives in `openBackend` (`backend_select.go`), a tight allowlist keyed by name;
+`OpenDefaultBackend()` resolves the no-arg form from the `--backend`/`OPQ_BACKEND` selector,
+and `openKeyringBackend()` is implemented per-OS in build-tagged files (`backend_linux.go`,
+`backend_darwin.go`, `backend_other.go`). Add a `case` to `openBackend` for a new backend.
+Keep the allowlist tight, never silently fall back to an unencrypted file store, and fail
+loudly if a chosen backend is unavailable (on macOS, builds without CGO fail with an
+actionable error when the Keychain master-key store is unavailable). `pass`, file-based, and
+KWallet stores are reachable through the underlying `99designs/keyring` library by extending
+the platform keyring allowlist (mind the file-store warning).
 
 ## Testing a new backend
 
-The existing unit tests run without a real keyring, using an in-memory fake. A new backend
-should pass the shared `Backend` contract tests (round-trip `Set`/`Get`/`Delete`/`List`,
-`ErrSecretNotFound` on a miss) and be exercised end-to-end on a host where the backend is
-available. The macOS Keychain backend has a hermetic integration test
-(`backend_darwin_integration_test.go`, run with `go test -tags integration`) that drives a
-throwaway keychain in a temp dir so the login keychain is never touched.
+Unit tests run without a real keyring, Vault, or `pass-cli`: Vault uses an `httptest` KV v2
+fake, Proton an injected command runner, the keyring an in-memory fake. A new backend should
+pass the shared `backendContractTest` (round-trip `Set`/`Get`/`Delete`/`List`,
+`ErrSecretNotFound` on a miss, `meta/` coexistence for writable backends) and be exercised
+end-to-end on a host where the backend is available. The macOS Keychain backend also has a
+hermetic integration test (`backend_darwin_integration_test.go`, run with
+`go test -tags integration`) that drives a throwaway keychain in a temp dir so the login
+keychain is never touched.

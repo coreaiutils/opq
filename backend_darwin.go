@@ -10,7 +10,7 @@ import (
 	"github.com/99designs/keyring"
 )
 
-// OpenDefaultBackend opens the macOS vault backend ("keychain-vault").
+// openKeyringBackend opens the macOS vault backend ("keychain-vault").
 //
 // Secrets and companion "meta/<name>" policy records are stored together in a
 // single AES-256-GCM encrypted file (<OS-account-home>/.local/share/opq/vault.enc)
@@ -43,7 +43,7 @@ func (b *legacyKeychainBackend) Delete(ctx context.Context, name string) error {
 	return deleteKeychainGenericPassword(ctx, b.keychainPath, serviceName, name)
 }
 
-func OpenDefaultBackend() (Backend, error) {
+func openKeyringBackend() (Backend, error) {
 	keys, err := defaultKeychainMasterKeyStore()
 	if err != nil {
 		return nil, err

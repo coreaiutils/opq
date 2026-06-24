@@ -19,6 +19,7 @@ var version string
 
 type CLI struct {
 	Version    kong.VersionFlag `help:"Print the opq version and exit."`
+	Backend    string           `name:"backend" default:"keyring" enum:"keyring,vault,proton-pass" env:"OPQ_BACKEND" help:"Secret backend: keyring (default), vault, or proton-pass. Also set by $OPQ_BACKEND."`
 	Set        SetCmd           `cmd:"" help:"Store a secret. Reads value from stdin (or TTY prompt if interactive). The value never appears in argv."`
 	Get        GetCmd           `cmd:"" help:"Print a secret to stdout (requires --plaintext, OPQ_I_AM_HUMAN=1, a TTY stdout, and TTY name confirmation)."`
 	List       ListCmd          `cmd:"" help:"List secret names and their TTL/revocation status. Never prints values."`
@@ -60,6 +61,10 @@ func run() int {
 		memguard.CatchInterrupt()
 	}
 
+	// Record the selected backend before any command (or MCP handler goroutine)
+	// runs; OpenDefaultBackend reads it. kong has already folded in --backend
+	// and $OPQ_BACKEND with flag > env > default("keyring") precedence.
+	backendName = cli.Backend
 	err := ctx.Run()
 	if err == nil {
 		return 0

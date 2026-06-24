@@ -3,7 +3,7 @@
 [![Install with Homebrew](https://img.shields.io/badge/Homebrew-brew%20install%20alexrios%2Ftap%2Fopq-FBB040?logo=homebrew&logoColor=white)](https://github.com/alexrios/homebrew-tap)
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](https://www.gnu.org/licenses/agpl-3.0)
 
-> **Status:** v1.5.1. Linux (Secret Service) and macOS (encrypted local vault + Keychain master key) supported.
+> **Status:** v1.5.1. Linux (Secret Service) and macOS (encrypted local vault + Keychain master key) supported. Backends: OS keyring (default), HashiCorp Vault, and Proton Pass (read-only).
 
 An **AI-safe secrets CLI**: stores secrets in your OS keyring and lets programs (and AI agents) use them with output redaction against accidental disclosure. Invoked as `opq`.
 
