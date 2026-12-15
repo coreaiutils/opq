@@ -290,6 +290,159 @@ func TestDoctor_KeyringListFailure(t *testing.T) {
 	}
 }
 
+func TestDoctor_NonKeyringBackendFailure_BackendSpecificRemediation(t *testing.T) {
+	forbiddenKeyringHints := []string{
+		"DBUS_SESSION_BUS_ADDRESS",
+		"gnome-keyring",
+		"Secret Service",
+		"Keychain",
+		"keychain",
+	}
+
+	t.Run("open failures", func(t *testing.T) {
+		tests := []struct {
+			name        string
+			backendName string
+			goos        string
+			openErr     error
+			wantSummary string
+			wantHints   []string
+		}{
+			{
+				name:        "vault on linux",
+				backendName: "vault",
+				goos:        "linux",
+				openErr:     errors.New("vault backend requires VAULT_ADDR and VAULT_TOKEN"),
+				wantSummary: "failed to open vault backend",
+				wantHints:   []string{"VAULT_ADDR", "VAULT_TOKEN", "OPQ_VAULT_ALLOW_INSECURE_HTTP=1", "OPQ_VAULT_MOUNT", "OPQ_VAULT_PREFIX", "ACL"},
+			},
+			{
+				name:        "vault on darwin",
+				backendName: "vault",
+				goos:        "darwin",
+				openErr:     errors.New("vault backend requires an https VAULT_ADDR"),
+				wantSummary: "failed to open vault backend",
+				wantHints:   []string{"VAULT_ADDR", "VAULT_TOKEN", "OPQ_VAULT_ALLOW_INSECURE_HTTP=1"},
+			},
+			{
+				name:        "proton-pass on linux",
+				backendName: "proton-pass",
+				goos:        "linux",
+				openErr:     errors.New("proton-pass backend requires OPQ_PROTON_VAULT"),
+				wantSummary: "failed to open proton-pass backend",
+				wantHints:   []string{"pass-cli", "OPQ_PROTON_PASS_CLI", "pass-cli login", "OPQ_PROTON_VAULT"},
+			},
+			{
+				name:        "proton-pass on darwin",
+				backendName: "proton-pass",
+				goos:        "darwin",
+				openErr:     errors.New("proton-pass backend: pass-cli not found"),
+				wantSummary: "failed to open proton-pass backend",
+				wantHints:   []string{"pass-cli", "OPQ_PROTON_PASS_CLI", "pass-cli login", "OPQ_PROTON_VAULT"},
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				deps, buf, _ := newTestDoctorDeps(t, nil)
+				deps.goos = tc.goos
+				deps.backendName = tc.backendName
+				deps.openBackend = func() (Backend, error) { return nil, tc.openErr }
+
+				if err := runDoctor(context.Background(), true, deps); err == nil {
+					t.Fatal("expected error when backend open fails")
+				}
+				var report doctorReport
+				if err := json.Unmarshal(buf.Bytes(), &report); err != nil {
+					t.Fatalf("invalid JSON: %v\n%s", err, buf.String())
+				}
+				if report.Healthy {
+					t.Error("report.Healthy = true, want false")
+				}
+				kr := findDoctorCheck(t, report, "keyring")
+				if kr.Status != doctorFail {
+					t.Errorf("keyring check status = %s, want FAIL", kr.Status)
+				}
+				if !strings.Contains(kr.Summary, tc.wantSummary) {
+					t.Errorf("summary %q missing %q", kr.Summary, tc.wantSummary)
+				}
+				if strings.Contains(kr.Summary, "failed to open keyring") {
+					t.Errorf("non-keyring summary must not say 'failed to open keyring': %q", kr.Summary)
+				}
+				joined := strings.Join(kr.Remediation, "\n")
+				for _, want := range tc.wantHints {
+					if !strings.Contains(joined, want) {
+						t.Errorf("remediation %q missing %q", joined, want)
+					}
+				}
+				for _, forbidden := range forbiddenKeyringHints {
+					if strings.Contains(joined, forbidden) {
+						t.Errorf("remediation for %s must not contain %q:\n%s", tc.backendName, forbidden, joined)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("list failures", func(t *testing.T) {
+		tests := []struct {
+			name        string
+			backendName string
+			goos        string
+			listErr     error
+			wantHints   []string
+		}{
+			{
+				name:        "vault 403 permission denied",
+				backendName: "vault",
+				goos:        "linux",
+				listErr:     errors.New("vault HTTP 403: permission denied"),
+				wantHints:   []string{"VAULT_ADDR", "VAULT_TOKEN", "OPQ_VAULT_MOUNT", "ACL"},
+			},
+			{
+				name:        "proton-pass unauthenticated",
+				backendName: "proton-pass",
+				goos:        "darwin",
+				listErr:     errors.New("pass-cli item list failed"),
+				wantHints:   []string{"pass-cli", "pass-cli login", "OPQ_PROTON_VAULT"},
+			},
+		}
+
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				mb := newMemBackend(t)
+				spy := &spyNoSecretGetBackend{t: t, inner: mb, listErr: tc.listErr}
+				deps, buf, _ := newTestDoctorDeps(t, spy)
+				deps.goos = tc.goos
+				deps.backendName = tc.backendName
+
+				if err := runDoctor(context.Background(), true, deps); err == nil {
+					t.Fatal("expected error when backend.List fails")
+				}
+				var report doctorReport
+				if err := json.Unmarshal(buf.Bytes(), &report); err != nil {
+					t.Fatalf("invalid JSON: %v\n%s", err, buf.String())
+				}
+				kr := findDoctorCheck(t, report, "keyring")
+				if kr.Status != doctorFail {
+					t.Errorf("keyring check status = %s, want FAIL", kr.Status)
+				}
+				joined := strings.Join(kr.Remediation, "\n")
+				for _, want := range tc.wantHints {
+					if !strings.Contains(joined, want) {
+						t.Errorf("remediation %q missing %q", joined, want)
+					}
+				}
+				for _, forbidden := range forbiddenKeyringHints {
+					if strings.Contains(joined, forbidden) {
+						t.Errorf("remediation for %s must not contain %q:\n%s", tc.backendName, forbidden, joined)
+					}
+				}
+			})
+		}
+	})
+}
+
 func TestDoctor_SandboxFailure(t *testing.T) {
 	mb := newMemBackend(t)
 	deps, buf, _ := newTestDoctorDeps(t, mb)

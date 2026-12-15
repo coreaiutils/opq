@@ -63,6 +63,7 @@ type doctorDeps struct {
 	version         func() string
 	goos            string
 	goarch          string
+	backendName     string
 	openBackend     func() (Backend, error)
 	vaultDir        func() (string, error)
 	legacyCount     func(context.Context) (int, error)
@@ -81,6 +82,7 @@ func defaultDoctorDeps() doctorDeps {
 		version:         resolveVersion,
 		goos:            runtime.GOOS,
 		goarch:          runtime.GOARCH,
+		backendName:     backendName,
 		openBackend:     OpenDefaultBackend,
 		verifySandbox:   VerifySandboxAvailable,
 		auditLogPath:    auditLogPath,
@@ -194,23 +196,34 @@ func doctorCheckBinary(ver, goos, goarch string) doctorCheck {
 }
 
 func doctorCheckKeyring(ctx context.Context, deps doctorDeps) (doctorCheck, Backend, []string) {
+	selectedBackend := strings.ToLower(strings.TrimSpace(deps.backendName))
 	backend, err := deps.openBackend()
 	if err != nil {
+		label := "keyring"
+		if selectedBackend != "" && selectedBackend != "keyring" {
+			label = fmt.Sprintf("%s backend", selectedBackend)
+		}
 		return doctorCheck{
 			Name:        "keyring",
 			Status:      doctorFail,
-			Summary:     fmt.Sprintf("failed to open keyring: %v", err),
-			Remediation: doctorKeyringRemediation(deps.goos, err),
+			Summary:     fmt.Sprintf("failed to open %s: %v", label, err),
+			Remediation: doctorBackendRemediation(selectedBackend, deps.goos, err),
 		}, nil, nil
 	}
 
 	keys, err := backend.List(ctx)
 	if err != nil {
+		remBackend := selectedBackend
+		if remBackend == "" {
+			if bn := strings.ToLower(strings.TrimSpace(backend.Name())); bn == "vault" || bn == "proton-pass" {
+				remBackend = bn
+			}
+		}
 		return doctorCheck{
 			Name:        "keyring",
 			Status:      doctorFail,
 			Summary:     fmt.Sprintf("%s opened, but listing keys failed: %v", backend.Name(), err),
-			Remediation: doctorKeyringRemediation(deps.goos, err),
+			Remediation: doctorBackendRemediation(remBackend, deps.goos, err),
 			Details: map[string]any{
 				"backend": backend.Name(),
 			},
@@ -423,6 +436,27 @@ func doctorCheckVault(deps doctorDeps) doctorCheck {
 			"mode":       "0600",
 			"size_bytes": fi.Size(),
 		},
+	}
+}
+
+func doctorBackendRemediation(backend, goos string, err error) []string {
+	switch strings.ToLower(strings.TrimSpace(backend)) {
+	case "", "keyring":
+		return doctorKeyringRemediation(goos, err)
+	case "vault":
+		return []string{
+			"verify VAULT_ADDR (must use https:// unless OPQ_VAULT_ALLOW_INSECURE_HTTP=1 is set) and VAULT_TOKEN are set and valid",
+			"verify the KV v2 mount (OPQ_VAULT_MOUNT, default 'secret') and prefix (OPQ_VAULT_PREFIX, default 'opq') exist and your token ACL policy allows list/read",
+		}
+	case "proton-pass":
+		return []string{
+			"ensure pass-cli is installed and on PATH (or set OPQ_PROTON_PASS_CLI to its path)",
+			"authenticate your Proton Pass session with 'pass-cli login' and verify OPQ_PROTON_VAULT names an accessible vault",
+		}
+	default:
+		return []string{
+			"set --backend (or OPQ_BACKEND) to one of: keyring, vault, proton-pass",
+		}
 	}
 }
 
