@@ -51,6 +51,21 @@ dist/opq delete smoke_key
 echo "smoke OK"
 '''
 
+[tasks.e2e]
+description = "Run full reproducible E2E verification suite (isolated Vault container + MCP + policy-proxy + Proton Pass)"
+dir = "{{config_root}}"
+run = "python3 scripts/e2e.py verify"
+
+[tasks."e2e:up"]
+description = "Start isolated HashiCorp Vault dev container for manual E2E testing"
+dir = "{{config_root}}"
+run = "python3 scripts/e2e.py up"
+
+[tasks."e2e:down"]
+description = "Stop and remove the E2E HashiCorp Vault container"
+dir = "{{config_root}}"
+run = "python3 scripts/e2e.py down"
+
 [tasks."release:check"]
 description = "Validate .goreleaser.yaml"
 dir = "{{config_root}}"
