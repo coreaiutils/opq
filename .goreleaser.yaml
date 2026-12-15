@@ -63,23 +63,16 @@ changelog:
       - "^chore:"
       - "^ci:"
 
-# Pushes a generated cask to coreaiutils/homebrew-tap, replacing Casks/opq.rb.
-# Requires the HOMEBREW_TAP_GITHUB_TOKEN env var (a PAT with write to the tap).
 homebrew_casks:
   - name: opq
+    skip_upload: true
     repository:
       owner: coreaiutils
       name: homebrew-tap
       branch: main
-      token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
     directory: Casks
     homepage: "https://github.com/coreaiutils/opq"
     description: "Secrets CLI with OS keyring storage and redacted command output"
-    commit_author:
-      name: Alex Rios
-      email: alex.rios1337@gmail.com
-    # Strip the macOS quarantine flag from the unsigned binary on install so
-    # Gatekeeper does not block first run.
     hooks:
       post:
         install: |

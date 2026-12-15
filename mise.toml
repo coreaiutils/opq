@@ -77,7 +77,7 @@ dir = "{{config_root}}"
 run = "goreleaser release --snapshot --clean"
 
 [tasks.release]
-description = "Cut a release with GoReleaser (CI-only, on tag push; needs GITHUB_TOKEN + HOMEBREW_TAP_GITHUB_TOKEN)"
+description = "Publish the GitHub release using GITHUB_TOKEN"
 dir = "{{config_root}}"
 run = "goreleaser release --clean"
 
