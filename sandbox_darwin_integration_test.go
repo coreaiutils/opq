@@ -247,15 +247,10 @@ func TestSandboxSeatbelt_StateDirectoriesMasked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	vDir, err := vaultDir()
-	if err != nil {
-		t.Fatal(err)
-	}
 	const marker = "opq-synthetic-private-state"
 	targets := []string{
 		auditPath,
 		filepath.Join(policyDir, "synthetic.txt"),
-		filepath.Join(vDir, vaultFileName),
 	}
 	for _, target := range targets {
 		if err := os.MkdirAll(filepath.Dir(target), 0700); err != nil {

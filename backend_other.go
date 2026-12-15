@@ -1,12 +1,13 @@
-//go:build !linux && !darwin
+//go:build !linux
 
 package main
 
 import "fmt"
 
-// openKeyringBackend reports that no secrets backend exists for this OS. opq
-// stores secrets in the OS-native store, implemented for Linux (Secret Service)
-// and macOS (Keychain) only.
+// openKeyringBackend reports that the local keyring backend is only supported
+// on Linux (Secret Service). Users on macOS or other operating systems should
+// select an external backend via --backend vault or --backend proton-pass
+// (or OPQ_BACKEND).
 func openKeyringBackend() (Backend, error) {
-	return nil, fmt.Errorf("no secrets backend available for this OS (Linux Secret Service or macOS Keychain only)")
+	return nil, fmt.Errorf("local keyring backend is only supported on Linux (Secret Service); on macOS or other OSes, use --backend vault or --backend proton-pass (or set OPQ_BACKEND)")
 }

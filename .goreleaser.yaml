@@ -1,6 +1,6 @@
-# GoReleaser config for opq. Runs on tag push (see .github/workflows/release.yml)
-# on a macOS runner so the darwin builds can link the Security framework via CGO,
-# while the linux builds are pure Go (CGO off) and cross-compile from the same host.
+# GoReleaser config for opq. Runs on tag push (see .github/workflows/release.yml).
+# Both darwin and linux builds are pure Go (CGO_ENABLED=0) and cross-compile
+# cleanly from a Linux runner.
 version: 2
 
 project_name: opq
@@ -10,12 +10,12 @@ before:
     - go mod download
 
 builds:
-  # darwin needs CGO=1 to link the Security framework (Keychain backend).
+  # darwin is pure Go (Seatbelt sandbox + remote backends; no Keychain/CGO).
   - id: darwin
     binary: opq
     main: .
     env:
-      - CGO_ENABLED=1
+      - CGO_ENABLED=0
     goos: [darwin]
     goarch: [amd64, arm64]
     flags: [-trimpath]

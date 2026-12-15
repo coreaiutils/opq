@@ -9,15 +9,15 @@ permissions:
 
 jobs:
   goreleaser:
-    # macOS so the darwin builds can link the Security framework via CGO; the
-    # linux builds are pure Go (CGO off) and cross-compile from the same host.
-    runs-on: macos-latest
+    # Both darwin and linux builds are pure Go (CGO_ENABLED=0) and cross-compile
+    # cleanly from ubuntu-latest.
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
         with:
           fetch-depth: 0 # full history + tags for the changelog
 
-      # Fail in seconds (not after a full macOS build) if the tap PAT is missing
+      # Fail in seconds (not after a full release build) if the tap PAT is missing
       # or empty, since the Homebrew cask push would 401 at the very end.
       - name: Verify tap token is present
         env:

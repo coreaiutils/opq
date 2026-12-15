@@ -10,12 +10,11 @@ import (
 	"github.com/awnumar/memguard"
 )
 
-// Backend abstracts a secrets store. On Linux it is implemented over
-// 99designs/keyring against Secret Service (backend_linux.go); on macOS it uses
-// an AES-256-GCM encrypted local vault (vault.go) whose single open-ACL master
-// key is stored in the login Keychain (backend_darwin.go /
-// keychain_master_darwin.go); other OSes have no backend (backend_other.go).
-// Future backends (e.g. Proton Pass) implement this same interface.
+// Backend abstracts a secrets store. The local keyring backend is implemented
+// on Linux over 99designs/keyring against Secret Service (backend_linux.go);
+// non-Linux platforms (including macOS) do not provide a local keyring backend
+// (backend_other.go) and use remote/external backends such as HashiCorp Vault /
+// OpenBao (backend_vault.go) or Proton Pass (backend_proton.go).
 // Native keyring APIs do not accept contexts. Checks around each call prevent
 // starting work or returning secret bytes after cancellation, but an in-flight
 // OS keyring call cannot be interrupted by the caller context.
@@ -46,9 +45,9 @@ const (
 // OpenDefaultBackend opens the backend selected by --backend / OPQ_BACKEND
 // (default: keyring). Every command and MCP tool calls this no-arg form; the
 // selection logic and tight allowlist live in openBackend (backend_select.go),
-// and the platform-default keyring implementation lives in per-OS files
-// (backend_linux.go / backend_darwin.go / backend_other.go): opq never silently
-// falls back to an unencrypted file store.
+// and the local keyring implementation lives in per-OS files
+// (backend_linux.go / backend_other.go): opq never silently falls back to an
+// unencrypted file store.
 func OpenDefaultBackend() (Backend, error) {
 	return openBackend(backendName)
 }

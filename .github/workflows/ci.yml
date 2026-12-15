@@ -47,8 +47,8 @@ jobs:
       - name: Race regressions
         run: mise exec -- go test -race -count=1 -timeout=2m ./...
 
-      # Select sandbox tests explicitly: keychain-writing integration tests
-      # require an operator session and must never run in this job.
+      # Select sandbox tests explicitly so CI verifies bubblewrap (Linux) and
+      # Seatbelt (macOS) isolation without requiring external secret backends.
       - name: Sandbox behavior
         run: mise exec -- go test -race -tags=integration -run '^TestSandbox' -count=1 -timeout=2m ./...
 

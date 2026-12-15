@@ -118,10 +118,7 @@ func deleteMeta(ctx context.Context, backend Backend, name string) error {
 }
 
 // resolveSecret is the single read path for plaintext secret values, so TTL and
-// revocation are enforced everywhere a value could escape. On backends that
-// support legacyMigrator (macOS keychain-vault), an unmigrated legacy Keychain
-// secret is migrated on demand into vault.enc on its first read under an
-// exclusive policy lock, then subjected to the same TTL/revocation checks.
+// revocation are enforced everywhere a value could escape.
 // Normal reads are read-only: expiry only refuses; wiping is left to
 // revoke/prune. Revoked is checked before expired so a deliberately-killed
 // secret reports the precise ErrSecretRevoked.
@@ -137,61 +134,8 @@ func resolveSecret(ctx context.Context, backend Backend, name string, now time.T
 	if err != nil {
 		return nil, err
 	}
-	buf, meta, err := resolveSecretLocked(ctx, backend, name, now, started)
-	unlock()
-	if err == nil {
-		return buf, nil
-	}
-	if !errors.Is(err, ErrSecretNotFound) || meta != nil {
-		return nil, err
-	}
-
-	// Secret is absent from the primary store (and has no tombstone/policy).
-	// On macOS keychain-vault, check attribute-only if it still lives in the
-	// legacy Keychain and lazily migrate it once on first use.
-	mig, ok := backend.(legacyMigrator)
-	if !ok {
-		return nil, ErrSecretNotFound
-	}
-	legacyKeys, lerr := mig.ListLegacyKeys(ctx)
-	if lerr != nil {
-		return nil, fmt.Errorf("check legacy keychain: %w", lerr)
-	}
-	if !slices.Contains(legacyKeys, name) && !slices.Contains(legacyKeys, metaKey(name)) {
-		return nil, ErrSecretNotFound
-	}
-
-	unlockEx, err := lockPolicy(ctx, true)
-	if err != nil {
-		return nil, err
-	}
-	defer unlockEx()
-
-	// Re-check vault under the exclusive lock in case another caller migrated
-	// or updated the secret while we waited.
-	buf, meta, err = resolveSecretLocked(ctx, backend, name, now, started)
-	if err == nil {
-		return buf, nil
-	}
-	if !errors.Is(err, ErrSecretNotFound) || meta != nil {
-		return nil, err
-	}
-
-	migrated, merr := mig.MigrateOneFromLegacy(ctx, name, true)
-	if merr != nil {
-		return nil, merr
-	}
-	if !migrated {
-		return nil, ErrSecretNotFound
-	}
-	_ = AppendAuditContext(ctx, AuditEvent{
-		Action:     ActionMigrate,
-		SecretName: name,
-		Caller:     "auto",
-		Message:    "lazy_migrated",
-	})
-
-	buf, _, err = resolveSecretLocked(ctx, backend, name, now, started)
+	defer unlock()
+	buf, _, err := resolveSecretLocked(ctx, backend, name, now, started)
 	return buf, err
 }
 
@@ -321,12 +265,6 @@ func storeSecret(ctx context.Context, backend Backend, name string, value *Buffe
 	if err != nil {
 		return fmt.Errorf("finish secret update (reads remain blocked; retry set or delete): %w", err)
 	}
-	// If the secret previously lived in the legacy macOS Keychain, remove the
-	// stale copy (zero-prompt SecKeychainItemDelete) so a future delete cannot
-	// resurrect the old value.
-	if mig, ok := backend.(legacyMigrator); ok {
-		_ = mig.DeleteLegacy(ctx, name)
-	}
 	return nil
 }
 
@@ -345,31 +283,14 @@ func deleteSecretLocked(ctx context.Context, backend Backend, name string) error
 	if valErr != nil && !errors.Is(valErr, ErrSecretNotFound) {
 		return valErr
 	}
-	vaultExisted := valErr == nil || metaExisted
+	existed := valErr == nil || metaExisted
 	if metaExisted {
 		if err := deleteMeta(ctx, backend, name); err != nil {
 			return err
 		}
 	}
 
-	// Also clean up any legacy macOS Keychain copy (zero-prompt
-	// SecKeychainItemDelete) so deleting an unmigrated or previously-migrated
-	// secret never resurrects it on a later read.
-	legacyExisted := false
-	if mig, ok := backend.(legacyMigrator); ok {
-		legacyKeys, lerr := mig.ListLegacyKeys(ctx)
-		if lerr != nil {
-			return fmt.Errorf("check legacy keychain: %w", lerr)
-		}
-		if slices.Contains(legacyKeys, name) || slices.Contains(legacyKeys, metaKey(name)) {
-			legacyExisted = true
-			if derr := mig.DeleteLegacy(ctx, name); derr != nil {
-				return fmt.Errorf("delete legacy keychain copy: %w", derr)
-			}
-		}
-	}
-
-	if !vaultExisted && !legacyExisted {
+	if !existed {
 		return ErrSecretNotFound
 	}
 	return nil
@@ -394,28 +315,12 @@ func revokeSecret(ctx context.Context, backend Backend, name string, now time.Ti
 	// Metadata only supplies optional timestamps; it must not gate emergency deletion.
 	existing, metaErr := loadMeta(ctx, backend, name)
 	err = backend.Delete(ctx, name)
-	vaultFound := err == nil
+	found := err == nil
 	if err != nil && !errors.Is(err, ErrSecretNotFound) {
 		return err
 	}
 
-	// Emergency revocation must also wipe any copy still in the legacy macOS
-	// Keychain (zero-prompt SecKeychainItemDelete).
-	legacyFound := false
-	if mig, ok := backend.(legacyMigrator); ok {
-		legacyKeys, lerr := mig.ListLegacyKeys(ctx)
-		if lerr != nil {
-			return fmt.Errorf("check legacy keychain: %w", lerr)
-		}
-		if slices.Contains(legacyKeys, name) || slices.Contains(legacyKeys, metaKey(name)) {
-			legacyFound = true
-			if derr := mig.DeleteLegacy(ctx, name); derr != nil {
-				return fmt.Errorf("wipe legacy keychain copy: %w", derr)
-			}
-		}
-	}
-
-	if !vaultFound && !legacyFound && existing == nil {
+	if !found && existing == nil {
 		if metaErr != nil {
 			return fmt.Errorf("value absent; revocation metadata unreadable: %w", metaErr)
 		}
