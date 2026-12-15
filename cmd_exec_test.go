@@ -290,7 +290,7 @@ func TestParseEnvMappings_RejectsBlockedNames(t *testing.T) {
 			if strings.Contains(err.Error(), "env_policy.go") {
 				t.Fatalf("error should not reference internal source file env_policy.go: %q", err.Error())
 			}
-			if !strings.Contains(err.Error(), "https://alexrios.github.io/opq/reference/env-deny-list.html") {
+			if !strings.Contains(err.Error(), "https://coreaiutils.github.io/opq/reference/env-deny-list.html") {
 				t.Fatalf("error should point to env-deny-list docs URL: %q", err.Error())
 			}
 		})

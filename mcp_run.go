@@ -242,7 +242,7 @@ func handleRunWithSecrets(ctx context.Context, _ *mcp.CallToolRequest, input run
 			// Refuse to inject into a loader/interpreter var (PATH, LD_*,
 			// BASH_ENV, ...); that would be arbitrary code execution.
 			_ = AppendAuditContext(ctx, AuditEvent{Action: ActionDenied, Caller: callerTag(), Message: "env_blocked"})
-			return aiUserErr(fmt.Sprintf("env var %q is on the injected-env deny-list (blocks loader/interpreter variables for safety; see https://alexrios.github.io/opq/reference/env-deny-list.html)", envName)), runWithSecretsOutput{}, nil
+			return aiUserErr(fmt.Sprintf("env var %q is on the injected-env deny-list (blocks loader/interpreter variables for safety; see https://coreaiutils.github.io/opq/reference/env-deny-list.html)", envName)), runWithSecretsOutput{}, nil
 		}
 		if !validSecretName(secretName) {
 			// Use a stable taxonomy and audit the validation failure.

@@ -24,7 +24,7 @@ jobs:
           TAP_TOKEN: ${{ secrets.GH_PAT }}
         run: |
           if [ -z "$TAP_TOKEN" ]; then
-            echo "::error::GH_PAT secret is empty or unset. Set it with: gh secret set GH_PAT --repo alexrios/opq"
+            echo "::error::GH_PAT secret is empty or unset. Set it with: gh secret set GH_PAT --repo coreaiutils/opq"
             exit 1
           fi
 
@@ -37,6 +37,6 @@ jobs:
       - run: mise run release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # PAT with write access to alexrios/homebrew-tap (cross-repo cask push).
+          # PAT with write access to coreaiutils/homebrew-tap (cross-repo cask push).
           # Reuses the same GH_PAT secret as the other taps (e.g. goenv).
           HOMEBREW_TAP_GITHUB_TOKEN: ${{ secrets.GH_PAT }}

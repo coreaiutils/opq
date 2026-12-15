@@ -315,7 +315,7 @@ func parseEnvMappings(specs []string) ([]envMapping, error) {
 			return nil, fmt.Errorf("invalid env var name %q", envName)
 		}
 		if isBlockedEnvName(envName) {
-			return nil, fmt.Errorf("env var %q is on the injected-env deny-list (blocks loader/interpreter variables such as PATH, LD_*, BASH_ENV; see https://alexrios.github.io/opq/reference/env-deny-list.html); cannot be injected via --env", envName)
+			return nil, fmt.Errorf("env var %q is on the injected-env deny-list (blocks loader/interpreter variables such as PATH, LD_*, BASH_ENV; see https://coreaiutils.github.io/opq/reference/env-deny-list.html); cannot be injected via --env", envName)
 		}
 		if !validSecretName(secretName) {
 			return nil, fmt.Errorf("invalid secret name %q (must match [A-Za-z0-9_.-]{1,128})", secretName)

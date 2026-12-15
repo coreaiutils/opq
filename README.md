@@ -1,6 +1,6 @@
 # opq
 
-[![Install with Homebrew](https://img.shields.io/badge/Homebrew-brew%20install%20alexrios%2Ftap%2Fopq-FBB040?logo=homebrew&logoColor=white)](https://github.com/alexrios/homebrew-tap)
+[![Install with Homebrew](https://img.shields.io/badge/Homebrew-brew%20install%20coreaiutils%2Ftap%2Fopq-FBB040?logo=homebrew&logoColor=white)](https://github.com/coreaiutils/homebrew-tap)
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](https://www.gnu.org/licenses/agpl-3.0)
 
 > **Status:** Linux (Secret Service keyring, HashiCorp Vault, Proton Pass) and macOS (pure-Go binary + Seatbelt sandbox with HashiCorp Vault or Proton Pass) supported. Backends: OS keyring (Linux default), HashiCorp Vault, and Proton Pass (read-only).
@@ -18,8 +18,8 @@ The agent calls `opq exec` (or the `run_with_secrets` MCP tool); `opq` injects t
 ## Install
 
 ```sh
-brew install alexrios/tap/opq               # Homebrew (macOS & Linux)
-go install github.com/alexrios/opq@latest   # or via the Go toolchain
+brew install coreaiutils/tap/opq               # Homebrew (macOS & Linux)
+go install github.com/coreaiutils/opq@latest   # or via the Go toolchain
 ```
 
 Verify your backend, sandbox, audit log, and policy state in one step:
@@ -80,7 +80,7 @@ claude mcp add opq -- opq mcp
 }
 ```
 
-GUI clients often start with a minimal `PATH`; if the client cannot find `opq`, set `"command"` to the full path from `which opq` (for example `/opt/homebrew/bin/opq` on Apple Silicon macOS or `/usr/local/bin/opq` on Linux / Intel macOS). On macOS or other non-keyring backends, also pass `OPQ_BACKEND` and backend variables in an `"env"` object. See the [MCP setup tutorial](https://alexrios.github.io/opq/tutorials/mcp-claude-code.html) for per-client config paths, `"env"` examples, and VS Code's `.vscode/mcp.json` format.
+GUI clients often start with a minimal `PATH`; if the client cannot find `opq`, set `"command"` to the full path from `which opq` (for example `/opt/homebrew/bin/opq` on Apple Silicon macOS or `/usr/local/bin/opq` on Linux / Intel macOS). On macOS or other non-keyring backends, also pass `OPQ_BACKEND` and backend variables in an `"env"` object. See the [MCP setup tutorial](https://coreaiutils.github.io/opq/tutorials/mcp-claude-code.html) for per-client config paths, `"env"` examples, and VS Code's `.vscode/mcp.json` format.
 
 ## Claude Code skill
 
@@ -94,7 +94,7 @@ It activates whenever a task needs a credential (e.g. calling an authenticated A
 
 ## Documentation
 
-The full documentation lives in the mdbook, published at **<https://alexrios.github.io/opq/>** (source under [`docs/`](docs/src/SUMMARY.md)): getting started, tutorials, the complete CLI/MCP reference, and the detailed security model. Build and read it locally:
+The full documentation lives in the mdbook, published at **<https://coreaiutils.github.io/opq/>** (source under [`docs/`](docs/src/SUMMARY.md)): getting started, tutorials, the complete CLI/MCP reference, and the detailed security model. Build and read it locally:
 
 ```sh
 mise run docs        # build to docs/book/
@@ -108,7 +108,7 @@ Stop existing `opq` MCP, policy-proxy, and `exec` processes before upgrading, th
 - **macOS users upgrading from v1.5.x or earlier:** local macOS Keychain storage (`vault.enc`, `opq migrate`) has been removed; configure `--backend vault` or `--backend proton-pass` instead (see [Backends](docs/src/appendix/backends.md)).
 - **Upgrading from `< v1.3.0`:** older binaries do not understand interrupted policy updates (`UPDATE-PENDING`) and must not access the same backend concurrently.
 
-See the [version and upgrade history](https://alexrios.github.io/opq/appendix/version-history.html).
+See the [version and upgrade history](https://coreaiutils.github.io/opq/appendix/version-history.html).
 
 ## Development
 
@@ -119,7 +119,7 @@ mise run vulncheck   # govulncheck ./...
 mise run docs        # build mdbook to docs/book/
 ```
 
-See [Performance & Security Verification](https://alexrios.github.io/opq/appendix/performance-security-verification.html) for race, fuzz, and E2E test details.
+See [Performance & Security Verification](https://coreaiutils.github.io/opq/appendix/performance-security-verification.html) for race, fuzz, and E2E test details.
 
 ## License
 

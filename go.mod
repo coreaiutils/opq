@@ -1,4 +1,4 @@
-module github.com/alexrios/opq
+module github.com/coreaiutils/opq
 
 go 1.25.0
 

@@ -23,6 +23,9 @@ Vault and Proton Pass backends.
 - **Toolchain & E2E verification:** Bumps `go.mod` and `mise.toml` to Go `1.27.5`
   (addressing stdlib advisories `GO-2026-7052`, `GO-2026-7051`, and `GO-2026-7049`) and
   adds the reproducible `mise run e2e` (`scripts/e2e.py`) verification harness.
+- **Repository & tap organization move:** Moves the canonical Go module, repository, and
+  documentation site to `github.com/coreaiutils/opq` (`coreaiutils.github.io/opq`), and
+  moves the Homebrew tap to `coreaiutils/homebrew-tap` (`brew install coreaiutils/tap/opq`).
 
 ## v1.5.1
 

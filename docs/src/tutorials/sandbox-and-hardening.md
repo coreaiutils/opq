@@ -165,7 +165,7 @@ a private `opq mcp` process so the agent can only invoke pre-approved, zero-argu
 operations and receives only `succeeded` and `timed_out` booleans (no arbitrary commands,
 no `list_secrets`, no `audit_tail`, and no upstream output forwarding). The repository
 includes a runnable example at
-[`examples/policy-proxy/`](https://github.com/alexrios/opq/tree/main/examples/policy-proxy):
+[`examples/policy-proxy/`](https://github.com/coreaiutils/opq/tree/main/examples/policy-proxy):
 
 ```sh
 go build -o /tmp/opq-policy-proxy ./examples/policy-proxy
@@ -175,7 +175,7 @@ go test -race ./examples/policy-proxy
 Run the proxy under a separate OS principal from the agent, deny the agent direct access
 to `opq` and the configured secret backend, and review every approved consuming program
 before adding it to the policy. See
-[`examples/policy-proxy/README.md`](https://github.com/alexrios/opq/blob/main/examples/policy-proxy/README.md)
+[`examples/policy-proxy/README.md`](https://github.com/coreaiutils/opq/blob/main/examples/policy-proxy/README.md)
 for the complete JSON schema, backend environment propagation (including macOS / Vault /
 Proton Pass setup), runtime limits, and hardening requirements, and the
 [Threat Model](../security/threat-model.md) for remaining limits.

@@ -3,17 +3,17 @@
 ## Install with Homebrew
 
 ```sh
-brew install alexrios/tap/opq
+brew install coreaiutils/tap/opq
 ```
 
 Installs a prebuilt binary from the
-[`alexrios/homebrew-tap`](https://github.com/alexrios/homebrew-tap) tap, on macOS (Apple
+[`coreaiutils/homebrew-tap`](https://github.com/coreaiutils/homebrew-tap) tap, on macOS (Apple
 Silicon or Intel) and Linux. No Go toolchain required.
 
 ## Install with `go install`
 
 ```sh
-go install github.com/alexrios/opq@latest
+go install github.com/coreaiutils/opq@latest
 ```
 
 The installed binary is named `opq` (Go names the binary after the last element of the
@@ -22,7 +22,7 @@ module path). Put your `$GOBIN` (or `$GOPATH/bin`) on `$PATH`.
 ## Build from source
 
 ```sh
-git clone https://github.com/alexrios/opq
+git clone https://github.com/coreaiutils/opq
 cd opq
 go build -o opq .          # or: mise run build  → dist/opq
 ```
@@ -80,7 +80,7 @@ For agent-driven workflows, this repo ships a
 [Claude Code skill](https://docs.claude.com/en/docs/claude-code/skills) that teaches an
 agent to install `opq`, register the MCP server, and reference existing credentials by
 name with output redaction. The skill is bundled as
-[`opq.skill`](https://github.com/alexrios/opq/blob/main/opq.skill) (a ZIP); install it
+[`opq.skill`](https://github.com/coreaiutils/opq/blob/main/opq.skill) (a ZIP); install it
 into any harness by unpacking it under your skills directory:
 
 ```sh
@@ -115,7 +115,7 @@ mainly for headless servers, containers, WSL, locked-down hosts, and macOS backe
 | A remote secret backend (`vault` or `proton-pass`) | Local macOS Keychain storage is not supported. | Set `OPQ_BACKEND=vault` (HashiCorp Vault KV v2) or `OPQ_BACKEND=proton-pass` (Proton Pass, read-only), or pass `--backend` on each command. See [Backends](../appendix/backends.md). |
 | `sandbox-exec` | The MCP subprocess sandbox and `opq exec --sandbox`. | Ships with macOS at `/usr/bin/sandbox-exec`; no install needed. |
 
-`opq` on macOS is pure Go: Homebrew installs and `go install github.com/alexrios/opq@latest`
+`opq` on macOS is pure Go: Homebrew installs and `go install github.com/coreaiutils/opq@latest`
 work without CGO or Xcode Command Line Tools. Local macOS Keychain storage was removed
 because macOS Keychain's per-binary ACL prompt UX cannot be avoided reliably across upgrades
 and agent invocations; configure `--backend vault` or `--backend proton-pass` instead (see

@@ -69,6 +69,6 @@ Build-from-source steps are in
 [Installation](../getting-started/installation.md#build-from-source). The contributor
 workflow (tests, `go vet`, the [`mise`](https://mise.jdx.dev/) task runner, and building
 this book) lives in the repo's
-[`README.md`](https://github.com/alexrios/opq/blob/main/README.md) and the
+[`README.md`](https://github.com/coreaiutils/opq/blob/main/README.md) and the
 [Performance and Security Verification](../appendix/performance-security-verification.md)
 appendix.

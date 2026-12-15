@@ -6,9 +6,9 @@ language = "en"
 src = "src"
 
 [output.html]
-git-repository-url = "https://github.com/alexrios/opq"
-edit-url-template = "https://github.com/alexrios/opq/edit/main/docs/{path}"
-# Base path for the project Pages site (https://alexrios.github.io/opq/), used by the
+git-repository-url = "https://github.com/coreaiutils/opq"
+edit-url-template = "https://github.com/coreaiutils/opq/edit/main/docs/{path}"
+# Base path for the project Pages site (https://coreaiutils.github.io/opq/), used by the
 # 404 page and generated absolute links. Change to "/" for a custom domain or
 # user/org Pages.
 site-url = "/opq/"

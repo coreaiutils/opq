@@ -51,7 +51,7 @@ snapshot:
 
 release:
   header: |
-    Read the [release and upgrade notes](https://github.com/alexrios/opq/blob/{{ .Tag }}/docs/src/appendix/version-history.md) before updating running MCP servers.
+    Read the [release and upgrade notes](https://github.com/coreaiutils/opq/blob/{{ .Tag }}/docs/src/appendix/version-history.md) before updating running MCP servers.
 
 changelog:
   use: github
@@ -63,17 +63,17 @@ changelog:
       - "^chore:"
       - "^ci:"
 
-# Pushes a generated cask to alexrios/homebrew-tap, replacing Casks/opq.rb.
+# Pushes a generated cask to coreaiutils/homebrew-tap, replacing Casks/opq.rb.
 # Requires the HOMEBREW_TAP_GITHUB_TOKEN env var (a PAT with write to the tap).
 homebrew_casks:
   - name: opq
     repository:
-      owner: alexrios
+      owner: coreaiutils
       name: homebrew-tap
       branch: main
       token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
     directory: Casks
-    homepage: "https://github.com/alexrios/opq"
+    homepage: "https://github.com/coreaiutils/opq"
     description: "Secrets CLI with OS keyring storage and redacted command output"
     commit_author:
       name: Alex Rios

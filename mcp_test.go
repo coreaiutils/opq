@@ -1865,7 +1865,7 @@ func TestHandleRunWithSecrets_BlockedEnvErrorPointsToDocs(t *testing.T) {
 	if strings.Contains(text, "env_policy.go") {
 		t.Errorf("error should not reference internal file env_policy.go: %q", text)
 	}
-	want := "blocks loader/interpreter variables for safety; see https://alexrios.github.io/opq/reference/env-deny-list.html"
+	want := "blocks loader/interpreter variables for safety; see https://coreaiutils.github.io/opq/reference/env-deny-list.html"
 	if !strings.Contains(text, want) {
 		t.Errorf("error = %q, want substring %q", text, want)
 	}
