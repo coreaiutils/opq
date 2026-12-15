@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"os/exec"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -13,7 +14,7 @@ func TestCompletion_AllShellsContainCommandsFlagsAndSafeDynamicLookup(t *testing
 		"prune", "exec", "audit", "doctor", "migrate", "completion", "mcp",
 	}
 	flags := []string{
-		"help", "version",
+		"help", "version", "backend",
 		"ttl", "keep-ttl", "no-clobber", "trim",
 		"plaintext",
 		"long", "json", "status",
@@ -23,6 +24,7 @@ func TestCompletion_AllShellsContainCommandsFlagsAndSafeDynamicLookup(t *testing
 		"tail", "all", "caller", "action", "secret",
 	}
 	enumTokens := []string{
+		"keyring vault proton-pass",
 		"none net full",
 		"cli mcp",
 		"bash zsh fish",
@@ -103,6 +105,83 @@ func TestCompletion_ShellSyntaxValid(t *testing.T) {
 			cmd.Stdin = strings.NewReader(script)
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("%s %v failed on generated %s script: %v\n%s", tc.bin, tc.args, tc.shell, err, string(out))
+			}
+		})
+	}
+}
+
+func TestCompletion_BashBackendFlagBehavior(t *testing.T) {
+	bashPath, err := exec.LookPath("bash")
+	if err != nil {
+		t.Skip("bash not installed in PATH")
+	}
+
+	script, err := completionScript("bash")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name      string
+		words     string
+		cword     int
+		wantItems []string
+	}{
+		{
+			name:      "global flag prefix",
+			words:     `("opq" "--b")`,
+			cword:     1,
+			wantItems: []string{"--backend"},
+		},
+		{
+			name:      "backend flag values before subcommand",
+			words:     `("opq" "--backend" "")`,
+			cword:     2,
+			wantItems: []string{"keyring", "vault", "proton-pass"},
+		},
+		{
+			name:      "subcommand after backend flag and value",
+			words:     `("opq" "--backend" "vault" "")`,
+			cword:     3,
+			wantItems: []string{"list", "exec", "doctor"},
+		},
+		{
+			name:      "subcommand flags after backend flag and value",
+			words:     `("opq" "--backend" "vault" "list" "--")`,
+			cword:     4,
+			wantItems: []string{"--json", "--long", "--backend"},
+		},
+		{
+			name:      "backend flag values after subcommand",
+			words:     `("opq" "list" "--backend" "")`,
+			cword:     3,
+			wantItems: []string{"keyring", "vault", "proton-pass"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			driver := script + "\n" +
+				"COMP_WORDS=" + tc.words + "\n" +
+				"COMP_CWORD=" + strconv.Itoa(tc.cword) + "\n" +
+				"_opq_completions\n" +
+				`printf '%s\n' "${COMPREPLY[@]}"` + "\n"
+			cmd := exec.Command(bashPath)
+			cmd.Stdin = strings.NewReader(driver)
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("bash completion invocation failed: %v\n%s", err, string(out))
+			}
+			got := make(map[string]bool)
+			for line := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {
+				if line != "" {
+					got[line] = true
+				}
+			}
+			for _, want := range tc.wantItems {
+				if !got[want] {
+					t.Errorf("missing completion %q in output:\n%s", want, string(out))
+				}
 			}
 		})
 	}

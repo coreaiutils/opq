@@ -53,7 +53,7 @@ _opq_completions() {
     prev="${COMP_WORDS[COMP_CWORD-1]}"
 
     local commands="set get list info delete revoke prune exec audit doctor migrate completion mcp"
-    local global_flags="--help --version"
+    local global_flags="--backend --help --version"
 
     cmd=""
     for ((i = 1; i < COMP_CWORD; i++)); do
@@ -61,6 +61,9 @@ _opq_completions() {
             --)
                 # After -- in 'opq exec', fall back to default command/file completion.
                 return 0
+                ;;
+            --backend)
+                ((i++))
                 ;;
             -*)
                 ;;
@@ -74,6 +77,10 @@ _opq_completions() {
 
     # Flag argument completions
     case "$prev" in
+        --backend)
+            COMPREPLY=( $(compgen -W "keyring vault proton-pass" -- "$cur") )
+            return 0
+            ;;
         --sandbox)
             COMPREPLY=( $(compgen -W "none net full" -- "$cur") )
             return 0
@@ -142,7 +149,7 @@ _opq_completions() {
                 flags="--dry-run --overwrite --delete-legacy --help"
                 ;;
         esac
-        COMPREPLY=( $(compgen -W "$flags" -- "$cur") )
+        COMPREPLY=( $(compgen -W "$flags --backend" -- "$cur") )
         return 0
     fi
 
@@ -199,6 +206,7 @@ _opq() {
     _arguments -C \
         '(- *)'{-h,--help}'[Show context-sensitive help]' \
         '(- *)--version[Print the opq version and exit]' \
+        '--backend[Secret backend (keyring, vault, or proton-pass)]:backend:(keyring vault proton-pass)' \
         '1:command:->command' \
         '*::arg:->args'
 
@@ -321,6 +329,7 @@ end
 # Global flags
 complete -c opq -n __opq_no_subcommand -l help -d 'Show context-sensitive help'
 complete -c opq -n __opq_no_subcommand -l version -d 'Print the opq version and exit'
+complete -c opq -l backend -x -a 'keyring vault proton-pass' -d 'Secret backend'
 
 # Subcommands
 complete -c opq -f -n __opq_no_subcommand -a set -d 'Store a secret from stdin or hidden TTY prompt'
