@@ -3,7 +3,7 @@
 [![Install with Homebrew](https://img.shields.io/badge/Homebrew-brew%20install%20alexrios%2Ftap%2Fopq-FBB040?logo=homebrew&logoColor=white)](https://github.com/alexrios/homebrew-tap)
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](https://www.gnu.org/licenses/agpl-3.0)
 
-> **Status:** v1.5.1. Linux (Secret Service) and macOS (encrypted local vault + Keychain master key) supported. Backends: OS keyring (default), HashiCorp Vault, and Proton Pass (read-only).
+> **Status:** Linux (Secret Service keyring, HashiCorp Vault, Proton Pass) and macOS (pure-Go binary + Seatbelt sandbox with HashiCorp Vault or Proton Pass) supported. Backends: OS keyring (Linux default), HashiCorp Vault, and Proton Pass (read-only).
 
 An **AI-safe secrets CLI**: stores secrets in your OS keyring and lets programs (and AI agents) use them with output redaction against accidental disclosure. Invoked as `opq`.
 
@@ -22,16 +22,16 @@ brew install alexrios/tap/opq               # Homebrew (macOS & Linux)
 go install github.com/alexrios/opq@latest   # or via the Go toolchain
 ```
 
-Verify your keyring, sandbox, audit log, and policy state in one step:
+Verify your backend, sandbox, audit log, and policy state in one step:
 
 ```sh
 opq doctor
 ```
 
-Keyring backend by platform:
+Backends by platform:
 
-- **Linux:** an unlocked Secret Service session (gnome-keyring / KWallet / KeePassXC).
-- **macOS:** an AES-256-GCM encrypted local vault (`~/.local/share/opq/vault.enc`, mode `0600`) whose single master key lives in the login Keychain (`opq-vault` / `master-key`, open app ACL so upgrades and rebuilds never trigger repeated Keychain password prompts). Run `opq migrate` if upgrading from an earlier release that stored secrets directly in Keychain. The binary must be built with CGO enabled (the default for `go install` on macOS; needs the Xcode Command Line Tools) so it can link the Security framework.
+- **Linux:** OS keyring via an unlocked Secret Service session (gnome-keyring / KWallet / KeePassXC), plus HashiCorp Vault (`--backend vault`) and Proton Pass (`--backend proton-pass`, read-only).
+- **macOS:** pure-Go binary with Seatbelt (`sandbox-exec`) sandbox using `--backend vault` (HashiCorp Vault) or `--backend proton-pass` (Proton Pass, read-only). Local macOS Keychain storage is not supported; set `OPQ_BACKEND=vault` or `OPQ_BACKEND=proton-pass` (or pass `--backend`).
 
 The MCP sandbox is implemented on both Linux (via **bubblewrap**, `bwrap`) and macOS (via `sandbox-exec` / Seatbelt, built in); other platforms accept only `--sandbox=none`.
 
@@ -100,10 +100,6 @@ The full documentation lives in the mdbook, published at **<https://alexrios.git
 mise run docs        # build to docs/book/
 mise run docs:serve  # live-reload preview at http://localhost:3000
 ```
-
-## Upgrade to v1.5.x (macOS)
-
-macOS now stores secrets in an AES-256-GCM encrypted local vault (`~/.local/share/opq/vault.enc`) keyed by a single open-ACL master key in the login Keychain (`opq-vault`), eliminating per-secret password prompts after upgrades and rebuilds. Existing legacy Keychain secrets remain visible in `opq list` and MCP `list_secrets` with zero prompts and **auto-migrate on first use** (`opq exec` / `run_with_secrets`), or can be migrated selectively via `opq migrate [name...]`. See the [release and upgrade notes](https://alexrios.github.io/opq/appendix/version-history.html#v151-current).
 
 ## Upgrade to v1.3.0
 

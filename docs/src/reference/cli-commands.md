@@ -15,15 +15,15 @@ do not read secret values, and `opq audit` is a read-only view that does not log
 | `opq revoke <name>` | Wipe a secret's value immediately and leave a revoked tombstone. |
 | `opq prune [--dry-run] [--include-revoked]` | Delete expired secrets (and optionally `REVOKED` tombstones). `--dry-run` previews. |
 | `opq audit [-n N] [--all] [--json] [--caller ...] [--action ...] [--secret ...]` | Inspect audit-log entries (aligned table on TTY, JSONL on pipe or `--json`). |
-| `opq doctor [--json]` | Run read-only health checks on binary, keyring/vault, OS sandbox, audit log, and policy state. |
-| `opq migrate [name...] [--dry-run] [--overwrite] [--delete-legacy]` | Migrate all or selected legacy macOS Keychain items (`service="opq"`) into the encrypted local vault while preserving TTL and revocation metadata. |
+| `opq doctor [--json]` | Run read-only health checks on binary, backend, OS sandbox, audit log, and policy state. |
 | `opq completion <bash\|zsh\|fish>` | Print a shell completion script for subcommands, flags, and secret names. |
 | `opq mcp` | Run as a Model Context Protocol server over stdio. |
 
 ## Global flags
 
 `--backend keyring|vault|proton-pass` (or `$OPQ_BACKEND`; the flag wins) selects the secret
-store for any command. It defaults to `keyring`. An unknown value is rejected. See
+store for any command. It defaults to `keyring` (Linux Secret Service; on macOS, pass
+`vault` or `proton-pass`). An unknown value is rejected. See
 [Backends](../appendix/backends.md).
 
 ## `opq set`
@@ -209,8 +209,8 @@ Runs a read-only diagnostic health check of the `opq` runtime environment and re
 `OK`, `WARN`, or `FAIL` for each subsystem (never reads secret values):
 
 1. **Binary & platform:** resolved `opq` version, OS, and architecture.
-2. **Keyring backend:** opens the default backend and lists key counts, with OS-specific
-   remediation if locked or missing CGO.
+2. **Secret backend:** opens the configured backend and lists key counts, with remediation
+   if the Linux Secret Service session is locked or no backend is configured on macOS.
 3. **Subprocess sandbox:** runs the OS sandbox availability probe (`bwrap` on Linux,
    `sandbox-exec`/Seatbelt on macOS).
 4. **Audit log health:** verifies directory permissions (`0700`), symlink safety,
@@ -222,31 +222,6 @@ Runs a read-only diagnostic health check of the `opq` runtime environment and re
 
 Pass `--json` for structured output. Exits `1` if any critical check has status `FAIL`;
 `WARN` items exit `0`.
-
-## `opq migrate`
-
-```sh
-opq migrate [name...] [--dry-run] [--overwrite] [--delete-legacy]
-```
-
-macOS-only migration helper for moving secrets created by earlier releases (which stored
-one Keychain item per secret under service `opq`) into the AES-256-GCM encrypted local
-vault (`~/.local/share/opq/vault.enc`, keyed by a single open-ACL master key in Keychain).
-Values, TTLs, `REVOKED` tombstones, and `UPDATE-PENDING` markers are preserved atomically
-under `policy.lock`. Legacy secrets also **auto-migrate on first use** (`opq exec` / MCP
-`run_with_secrets`), so running `opq migrate` upfront is optional; pass one or more secret
-names to migrate selectively.
-
-| Flag | Behavior |
-| --- | --- |
-| `[name...]` | Optional list of specific secret names to migrate (omitting migrates all legacy entries). |
-| `--dry-run` | Preview which legacy Keychain items would be migrated or skipped using attribute-only listing (never reads secret values or prompts for passwords). |
-| `--overwrite` | Replace secrets that already exist in the vault (default skips existing entries so re-runs are idempotent). |
-| `--delete-legacy` | Remove each migrated secret and its metadata from the legacy Keychain after verifying it is stored in the vault (via `SecKeychainItemDelete`, zero prompts). |
-
-By default, `opq migrate` keeps legacy Keychain entries intact as a backup. Verify with
-`opq list` and `opq doctor`, then run `opq migrate --delete-legacy` to remove them. On
-Linux and other platforms, `opq migrate` is a no-op.
 
 ## `opq completion`
 

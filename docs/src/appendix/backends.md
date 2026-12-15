@@ -4,12 +4,13 @@
 
 | `--backend` / `$OPQ_BACKEND` | Storage | Mode |
 | --- | --- | --- |
-| `keyring` (default) | Platform keyring: Linux Secret Service (libsecret over D-Bus) or macOS `keychain-vault` (AES-256-GCM encrypted local vault in `vault.go` keyed by a login Keychain master key) | read-write |
+| `keyring` (default) | Linux Secret Service (libsecret over D-Bus) only; on macOS use `vault` or `proton-pass` | read-write |
 | `vault` | HashiCorp Vault KV v2 (thin `net/http` client, no SDK) | read-write |
 | `proton-pass` | Proton Pass, via the official `pass-cli` binary | read-only |
 
 Pick a backend per invocation with `--backend <name>` or the `OPQ_BACKEND` env var (the
-flag wins). Unset means `keyring`. An unknown name is a hard error: `opq` never silently
+flag wins). Unset means `keyring` (Linux Secret Service; on macOS, `keyring` fails with an
+actionable error directing you to `vault` or `proton-pass`). An unknown name is a hard error: `opq` never silently
 falls back to a less secure store. Redaction and the subprocess sandbox are independent of
 the backend, so the core "an AI never sees plaintext" guarantee holds for all three.
 
@@ -78,13 +79,14 @@ Non-secret Vault config (`VAULT_ADDR`, `VAULT_NAMESPACE`) is left in place. The 
 
 Selection lives in `openBackend` (`backend_select.go`), a tight allowlist keyed by name;
 `OpenDefaultBackend()` resolves the no-arg form from the `--backend`/`OPQ_BACKEND` selector,
-and `openKeyringBackend()` is implemented per-OS in build-tagged files (`backend_linux.go`,
-`backend_darwin.go`, `backend_other.go`). Add a `case` to `openBackend` for a new backend.
+and `openKeyringBackend()` is implemented per-OS in build-tagged files (`backend_linux.go`
+and `backend_other.go`). Add a `case` to `openBackend` for a new backend.
 Keep the allowlist tight, never silently fall back to an unencrypted file store, and fail
-loudly if a chosen backend is unavailable (on macOS, builds without CGO fail with an
-actionable error when the Keychain master-key store is unavailable). `pass`, file-based, and
-KWallet stores are reachable through the underlying `99designs/keyring` library by extending
-the platform keyring allowlist (mind the file-store warning).
+loudly if a chosen backend is unavailable (on macOS and other non-Linux platforms, `keyring`
+fails with an actionable error pointing to `--backend vault` or `--backend proton-pass`).
+`pass`, file-based, and KWallet stores are reachable through the underlying
+`99designs/keyring` library by extending the platform keyring allowlist (mind the file-store
+warning).
 
 ## Testing a new backend
 
@@ -92,7 +94,4 @@ Unit tests run without a real keyring, Vault, or `pass-cli`: Vault uses an `http
 fake, Proton an injected command runner, the keyring an in-memory fake. A new backend should
 pass the shared `backendContractTest` (round-trip `Set`/`Get`/`Delete`/`List`,
 `ErrSecretNotFound` on a miss, `meta/` coexistence for writable backends) and be exercised
-end-to-end on a host where the backend is available. The macOS Keychain backend also has a
-hermetic integration test (`backend_darwin_integration_test.go`, run with
-`go test -tags integration`) that drives a throwaway keychain in a temp dir so the login
-keychain is never touched.
+end-to-end on a host where the backend is available.

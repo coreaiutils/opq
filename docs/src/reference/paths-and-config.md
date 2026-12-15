@@ -11,15 +11,11 @@ well-known paths, tuned through a small set of environment variables.
 | `…/opq/audit.log.1` | One historical rotation, kept when the active log passes 10 MiB. |
 | `…/opq/audit.lock` | The cross-process audit flock file (never rotated). |
 | `<OS-account-home>/.local/state/opq-policy/policy.lock` | Policy/value transaction lock. Its location comes from the OS account database, independently of `HOME` and `XDG_STATE_HOME`. |
-| `<OS-account-home>/.local/share/opq/vault.enc` | macOS AES-256-GCM encrypted local vault (mode `0600`), with sibling `vault.lock` (`0600`). Its location comes from the OS account database and is masked from sandboxed subprocesses. |
 
-With the default `keyring` backend: on Linux, secrets are not stored on disk by `opq`; they
-live in the OS Secret Service / libsecret collection `opq`. On macOS, secrets and companion
-`meta/<name>` policy metadata live in `<OS-account-home>/.local/share/opq/vault.enc`,
-encrypted at rest with a single 256-bit master key stored in the login Keychain under
-service `opq-vault` / account `master-key` (never synchronized to iCloud, readable only while
-the keychain is unlocked). Other [backends](../appendix/backends.md) (Vault, Proton Pass)
-keep secrets in their own systems.
+With the default `keyring` backend on Linux, secrets are not stored on disk by `opq`; they
+live in the OS Secret Service / libsecret collection `opq`. On macOS, local Keychain
+storage is not supported — use [HashiCorp Vault or Proton Pass](../appendix/backends.md),
+which keep secrets in their own systems.
 
 ## Environment variables
 
@@ -41,7 +37,7 @@ see [Backends](../appendix/backends.md).
 
 | Variable | Effect |
 | --- | --- |
-| `OPQ_BACKEND` | Backend when `--backend` is omitted: `keyring` (default), `vault`, or `proton-pass`. |
+| `OPQ_BACKEND` | Backend when `--backend` is omitted: `keyring` (Linux default), `vault`, or `proton-pass`. Required on macOS (`vault` or `proton-pass`). |
 | `VAULT_ADDR`, `VAULT_TOKEN`, `VAULT_NAMESPACE` | Vault address, token, and optional namespace (standard Vault vars). |
 | `OPQ_VAULT_MOUNT`, `OPQ_VAULT_PREFIX` | Vault KV v2 mount (default `secret`) and path prefix (default `opq`). |
 | `OPQ_VAULT_ALLOW_INSECURE_HTTP` | Set to `1` to allow a plaintext `http://` `VAULT_ADDR` (default: https is required). |
@@ -59,9 +55,8 @@ usual freedesktop variables apply (`DBUS_SESSION_BUS_ADDRESS`, `XDG_RUNTIME_DIR`
 `opq list` fails with a D-Bus error, your keyring session is not unlocked; see
 [Installation](../getting-started/installation.md#verifying-the-install).
 
-On macOS, the Keychain backend uses the login keychain directly and honors no such
-environment variables; access requires only that the keychain be unlocked (it is, while
-you are logged in).
+On macOS, `keyring` is not supported; set `OPQ_BACKEND=vault` or `OPQ_BACKEND=proton-pass`
+(see [Backends](../appendix/backends.md)).
 
 ## Not configurable in v1
 

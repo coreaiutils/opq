@@ -4,7 +4,24 @@
 review closing confirmed exploits. This appendix records that history so the reasoning
 behind each control is preserved.
 
-## v1.5.1 (current)
+## Unreleased
+
+Removes local macOS Keychain / `vault.enc` / `opq migrate` support and adds HashiCorp
+Vault and Proton Pass backends.
+
+### Changes
+
+- **macOS local Keychain / `vault.enc` / `opq migrate` removed:** Local macOS Keychain
+  storage (`keychain-vault`, `vault.enc`, `opq migrate`, and `--status legacy`) has been
+  removed due to unavoidable macOS Keychain prompt UX across upgrades and agent runs.
+  macOS remains supported as a pure-Go binary (no CGO or Xcode Command Line Tools
+  required) with the built-in Seatbelt (`sandbox-exec`) sandbox using `--backend vault`
+  (HashiCorp Vault KV v2) or `--backend proton-pass` (Proton Pass, read-only).
+- **Remote backends:** Adds `--backend vault` (HashiCorp Vault KV v2) and
+  `--backend proton-pass` (Proton Pass via `pass-cli`, read-only), selectable via
+  `--backend` or `OPQ_BACKEND`.
+
+## v1.5.1
 
 Lazy on-demand macOS Keychain migration, selective `opq migrate [name...]`, and
 cross-binary zero-prompt legacy Keychain deletion.

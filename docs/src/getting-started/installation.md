@@ -8,7 +8,7 @@ brew install alexrios/tap/opq
 
 Installs a prebuilt binary from the
 [`alexrios/homebrew-tap`](https://github.com/alexrios/homebrew-tap) tap, on macOS (Apple
-Silicon or Intel) and Linux. No Go toolchain or CGO setup required.
+Silicon or Intel) and Linux. No Go toolchain required.
 
 ## Install with `go install`
 
@@ -93,9 +93,10 @@ it).
 
 ## Requirements
 
-`opq` runs on Linux and macOS. On a standard desktop session of either the requirements
-below are already met, and `opq` works out of the box. They matter mainly for headless
-servers, containers, WSL, and locked-down hosts.
+`opq` runs on Linux and macOS. On a standard Linux desktop session, the default Secret Service
+keyring works out of the box. On macOS, `opq` is a pure-Go binary with the built-in Seatbelt
+sandbox and uses `--backend vault` or `--backend proton-pass`. The requirements below matter
+mainly for headless servers, containers, WSL, locked-down hosts, and macOS backend setup.
 
 ### Linux
 
@@ -109,16 +110,13 @@ servers, containers, WSL, and locked-down hosts.
 
 | Requirement | Why | Notes |
 | --- | --- | --- |
-| The login Keychain | Protects the vault master key. | `opq` encrypts secrets and policy metadata in `~/.local/share/opq/vault.enc` (AES-256-GCM, mode `0600`) using a single 256-bit master key stored in the login Keychain under service `opq-vault` (`master-key`) with an open application ACL. The keychain must be unlocked (it is, while you are logged in). |
-| A CGO-enabled build | The Keychain master-key store links the Security framework via cgo. | `go install` enables CGO by default on macOS; you need the Xcode Command Line Tools (`xcode-select --install`). A `CGO_ENABLED=0` build fails at first keyring access with an actionable error. |
+| A remote secret backend (`vault` or `proton-pass`) | Local macOS Keychain storage is not supported. | Set `OPQ_BACKEND=vault` (HashiCorp Vault KV v2) or `OPQ_BACKEND=proton-pass` (Proton Pass, read-only), or pass `--backend` on each command. See [Backends](../appendix/backends.md). |
 | `sandbox-exec` | The MCP subprocess sandbox and `opq exec --sandbox`. | Ships with macOS at `/usr/bin/sandbox-exec`; no install needed. |
 
-Because the single vault master key uses an open application ACL (matching Linux Secret
-Service's session model), upgrades via Homebrew and local rebuilds do not trigger repeated
-Keychain password prompts. Secrets previously stored by an older release of `opq` remain
-visible in `opq list` and MCP `list_secrets` (via zero-prompt attribute queries) and
-**auto-migrate on first use** into `vault.enc` (and can also be migrated selectively with
-`opq migrate [name...]` or removed without prompts via `opq delete <name>`).
+`opq` on macOS is pure Go — Homebrew installs and `go install github.com/alexrios/opq@latest`
+work without CGO or Xcode Command Line Tools. Local macOS Keychain storage was removed
+because macOS Keychain's per-binary ACL prompt UX cannot be avoided reliably across upgrades
+and agent invocations; configure `--backend vault` or `--backend proton-pass` instead.
 
 ## Troubleshooting: the bubblewrap startup probe
 

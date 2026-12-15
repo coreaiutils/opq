@@ -12,8 +12,8 @@ receives plaintext in its environment, which may be inspectable by privileged or
 same-user processes depending on the operating system. The AI-safety properties
 build on that base.
 
-Status: v1.5.1. Supported on Linux (Secret Service) and macOS (encrypted local vault +
-Keychain master key), licensed under the GNU AGPL-3.0.
+Supported on Linux (Secret Service keyring, HashiCorp Vault, Proton Pass) and macOS
+(HashiCorp Vault or Proton Pass with Seatbelt sandbox), licensed under the GNU AGPL-3.0.
 
 ## The problem
 
@@ -40,7 +40,7 @@ opq mcp                                                  # MCP server over stdio
 <figure class="opq-diagram">
 <svg role="img" aria-labelledby="flow-title flow-desc" viewBox="0 0 720 248" xmlns="http://www.w3.org/2000/svg">
   <title id="flow-title">opq Data and Redaction Flow</title>
-  <desc id="flow-desc">Secret values move from the OS Keyring into memguard locked memory via resolveSecret, enter the isolated child process environment, and pass through RedactingWriter and cappedWriter before reaching the agent or terminal.</desc>
+  <desc id="flow-desc">Secret values move from the configured backend into memguard locked memory via resolveSecret, enter the isolated child process environment, and pass through RedactingWriter and cappedWriter before reaching the agent or terminal.</desc>
   <defs>
     <marker id="flow-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
       <path d="M 0 1 L 10 5 L 0 9 z" class="svg-arrow-head"/>
@@ -53,8 +53,8 @@ opq mcp                                                  # MCP server over stdio
   <circle cx="436" cy="14" r="4.5" class="svg-box-tip"/>
   <text x="446" y="18" class="svg-accent-tip">Redacted &amp; bounded egress</text>
   <rect x="14" y="34" width="204" height="74" rx="8" class="svg-box-note"/>
-  <text x="116" y="56" text-anchor="middle" class="svg-title">1. OS Keyring</text>
-  <text x="116" y="74" text-anchor="middle" class="svg-sub">Keychain · Secret Service</text>
+  <text x="116" y="56" text-anchor="middle" class="svg-title">1. Secret Backend</text>
+  <text x="116" y="74" text-anchor="middle" class="svg-sub">Secret Service · Vault · Pass</text>
   <text x="116" y="91" text-anchor="middle" class="svg-mono">Encrypted store + meta/&lt;name&gt;</text>
   <line x1="218" y1="71" x2="255" y2="71" class="svg-edge" marker-end="url(#flow-arrow)"/>
   <rect x="258" y="34" width="204" height="74" rx="8" class="svg-box-note"/>
