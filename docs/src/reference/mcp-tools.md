@@ -13,7 +13,7 @@ and safety policies:
 | Tool | `readOnlyHint` | `idempotentHint` | `destructiveHint` | `openWorldHint` | Notes |
 | --- | --- | --- | --- | --- | --- |
 | `list_secrets` | `true` | `true` | `false` | `false` | Reads secret names only (audited). |
-| `run_with_secrets` | `false` | — | `true` | `true` | Executes an external command with injected credentials. |
+| `run_with_secrets` | `false` | `false` | `true` | `true` | Executes an external command with injected credentials. |
 | `audit_tail` | `true` | `false` | `false` | `false` | Appends a self-audit entry on every call, so not idempotent. |
 
 ## `list_secrets`
@@ -22,10 +22,13 @@ and safety policies:
 list_secrets()  →  { "names": ["api_token", "openai_key"] }
 ```
 
-Returns secret names only. Internal policy items (`meta/...`) and revoked tombstones are
-filtered out, so the AI never sees the storage scheme or a tombstone's existence. The
-call is audited before the backend is queried, so probing a degraded keyring still
-leaves a trace.
+Returns secret names only. Internal policy items (`meta/...`) are filtered out by
+`filterVisibleSecretNames`, which hides `REVOKED` tombstones (whose value key was wiped)
+and brand-new `UPDATE-PENDING` entries that have no value key yet. `EXPIRED` secrets and
+`UPDATE-PENDING` replacements of existing secrets still have a value key in the backend
+until pruned or deleted, so their names remain in `list_secrets` output (while
+`run_with_secrets` still refuses to resolve them). The call is audited before the backend
+is queried, so probing a degraded backend still leaves a trace.
 
 ## `run_with_secrets`
 
@@ -73,7 +76,7 @@ to the AI), and a `timed_out` flag.
   example `/opt/homebrew/bin/jq`).
 - **Read-only host filesystem & macOS writes:** The host filesystem is read-only under
   all sandbox profiles. On Linux, `SandboxNet` overlays an ephemeral tmpfs at `/tmp`; on
-  macOS (Seatbelt), **all filesystem writes — including `/tmp` and `/dev/null` — are
+  macOS (Seatbelt), **all filesystem writes (including `/tmp` and `/dev/null`) are
   denied** under the sandbox. Protected Docker, GPG, SSH, audit, and policy Unix sockets
   remain blocked even when `allow_network: true`.
 
@@ -86,12 +89,14 @@ exit code prevents a caller-controlled command from encoding secret information.
 At most four runs may prepare or execute concurrently. Additional requests return
 `server_busy` without waiting. Command and argument strings together are capped at
 1 MiB. The deadline starts before preparation and is checked across secret resolution;
-native keyring calls cannot be canceled while in flight. Ordinary child process groups
+native Linux keyring calls cannot be canceled while in flight (HashiCorp Vault HTTP
+requests and `pass-cli` subprocesses are context-cancellable and bounded by a 15-second
+timeout). Ordinary child process groups
 are killed on cancellation and after the direct command exits. Server signals and
 abrupt stdio disconnects cancel active tool handlers before shutdown waits for them. Pipe draining is bounded
 by a further 250 ms, including when a child leaves inherited pipes open. Completion
 auditing has its own bounded 250 ms lock-wait budget after cancellation. Native
-filesystem operations such as `fsync`, like native keyring prompts, cannot be
+filesystem operations such as `fsync`, like native Linux keyring prompts, cannot be
 preempted while in flight. Processes that
 deliberately escape the group require OS-level containment. Interactive CLI commands
 retain their foreground terminal group and use bounded pipe draining.
@@ -101,16 +106,24 @@ retain their foreground terminal group and use bounded pipe draining.
 Backend, sandbox, and process errors returned to the AI are fixed-taxonomy strings,
 never wrapped backend or library text:
 
-`backend_error` · `not_found: <name>` · `exec_not_found` · `exec_permission_denied` ·
-`exec_start_failed` · `sandbox_unavailable` · `wrap_command_failed` · `invalid_input`
-· `invalid_secret_name` · `server_busy` · `request_canceled`
+`backend_error` · `not_found: <name>` · `exec_not_found[: <basename>]` ·
+`exec_permission_denied[: <basename>]` · `exec_start_failed` · `sandbox_unavailable` ·
+`wrap_command_failed` · `invalid_secret_name` · `server_busy` · `request_canceled` ·
+`internal_error` (`audit_tail` read failure)
 
-Revoked, expired, and missing secrets all collapse to `not_found`, so the error channel
-cannot be used as a policy-state oracle. The precise reason goes to the audit log only.
+Pre-resolution command lookup failures include `: <basename>` (for example
+`exec_not_found: jq`), while post-start failures return the bare token.
 
-Input-validation errors (a missing `command`, an invalid env-var name, an incompatible
-`isolation`) are returned as opq's own literal messages rather than taxonomy codes; they
-carry no backend or library text.
+Revoked, expired, and missing secrets all collapse to `not_found: <name>`, so the error
+channel cannot be used as a policy-state oracle. `UPDATE-PENDING` secrets return
+`backend_error`. The precise reason (`secret_revoked`, `secret_expired`, `not_found`, or
+`backend_error`) goes to the audit log only.
+
+Input-validation errors (a missing `command`, an invalid or denied env-var name, excess
+args/env count, or an incompatible `isolation`) are returned as opq's own literal
+messages rather than taxonomy codes and carry no backend or library text; the audit log
+records them under `denied` with tokens such as `invalid_input`, `invalid_env_name`, or
+`env_blocked`.
 
 ## `audit_tail`
 

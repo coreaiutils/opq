@@ -29,7 +29,7 @@ go build -o opq .          # or: mise run build  → dist/opq
 
 ## Verifying the install
 
-Run `opq doctor` to verify the binary, keyring backend, OS sandbox, audit log directory,
+Run `opq doctor` to verify the binary, configured secret backend, OS sandbox, audit log directory,
 and policy state in a single read-only check (it never reads secret values):
 
 ```sh
@@ -53,7 +53,9 @@ automatically. On a headless host, container, or WSL there is usually no session
 yet: start one with `gnome-keyring-daemon --unlock` (or wrap the command in
 `dbus-run-session -- opq ...`), or install KeePassXC and enable its Secret Service
 integration. `opq` needs an unlocked libsecret provider and will not fall back to a
-plaintext file.
+plaintext file. For HashiCorp Vault (`VAULT_ADDR`, `VAULT_TOKEN`, ACL policies) or Proton
+Pass (`pass-cli` auth, `OPQ_PROTON_VAULT`) errors reported by `opq doctor`, see
+[Backends](../appendix/backends.md).
 
 ## Shell completion
 
@@ -113,21 +115,23 @@ mainly for headless servers, containers, WSL, locked-down hosts, and macOS backe
 | A remote secret backend (`vault` or `proton-pass`) | Local macOS Keychain storage is not supported. | Set `OPQ_BACKEND=vault` (HashiCorp Vault KV v2) or `OPQ_BACKEND=proton-pass` (Proton Pass, read-only), or pass `--backend` on each command. See [Backends](../appendix/backends.md). |
 | `sandbox-exec` | The MCP subprocess sandbox and `opq exec --sandbox`. | Ships with macOS at `/usr/bin/sandbox-exec`; no install needed. |
 
-`opq` on macOS is pure Go — Homebrew installs and `go install github.com/alexrios/opq@latest`
+`opq` on macOS is pure Go: Homebrew installs and `go install github.com/alexrios/opq@latest`
 work without CGO or Xcode Command Line Tools. Local macOS Keychain storage was removed
 because macOS Keychain's per-binary ACL prompt UX cannot be avoided reliably across upgrades
-and agent invocations; configure `--backend vault` or `--backend proton-pass` instead.
+and agent invocations; configure `--backend vault` or `--backend proton-pass` instead (see
+[Backends](../appendix/backends.md) for all environment variables and setup details).
 
 ## Troubleshooting: the bubblewrap startup probe
 
 Most desktop users never see this section. It applies only when `opq mcp` refuses to
 start on a hardened or headless host.
 
-`opq mcp` runs a no-op namespace probe at startup (`bwrap --unshare-net --unshare-pid
--- true`). If AppArmor (Ubuntu 23.10+ ships a profile on `bwrap`), seccomp, or a kernel
-without `CONFIG_USER_NS` blocks unprivileged namespace creation, the server stops with
-a clear error instead of failing at the first tool call. `opq doctor` runs the same
-sandbox probe so you can verify fixes interactively.
+`opq mcp` runs a no-op namespace probe at startup (`bwrap --ro-bind / / --unshare-net
+--unshare-pid --die-with-parent --new-session true`). If AppArmor (Ubuntu 23.10+ ships a
+profile on `bwrap`), seccomp, or a kernel without `CONFIG_USER_NS` blocks unprivileged
+namespace creation, the server stops with an explicit startup error instead of failing at
+the first tool call. `opq doctor` runs the same sandbox probe so you can verify fixes
+interactively.
 
 If the probe fails on Ubuntu 23.10+, you likely need to allow `bwrap` in AppArmor or
 enable unprivileged user namespaces:
@@ -139,10 +143,17 @@ cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns 2>/dev/null
 
 ## Upgrading from an older release
 
-Before upgrading to v1.3.0, stop existing MCP servers, policy proxies, and secret-backed
-exec processes, then restart them with the new binary. Existing credentials remain in
-the OS keyring. Older clients must not run concurrently against the same keyring; see
-the [release and upgrade notes](../appendix/version-history.md#upgrade-notes) for
-pending-update recovery and MCP output/limit changes.
+Stop existing `opq mcp`, policy-proxy, and secret-backed `opq exec` processes before
+upgrading, then restart them with the new binary.
+
+- **macOS users upgrading from v1.5.x or earlier:** local macOS Keychain storage
+  (`keychain-vault`, `vault.enc`, `opq migrate`) has been removed. Configure
+  `OPQ_BACKEND=vault` (HashiCorp Vault KV v2) or `OPQ_BACKEND=proton-pass` (Proton Pass,
+  read-only); see [Backends](../appendix/backends.md).
+- **Upgrading from `< v1.3.0`:** older clients do not understand interrupted policy
+  updates (`UPDATE-PENDING`) and must not run concurrently against the same backend.
+
+See [Version & Hardening History](../appendix/version-history.md) for per-release
+upgrade notes.
 
 Next: [Quick Start](./quick-start.md).

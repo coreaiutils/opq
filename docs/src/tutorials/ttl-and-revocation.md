@@ -1,8 +1,9 @@
 # TTL & Revocation
 
 Secrets are durable by default; once set, they stay usable until removed. Two things
-bound a secret's life: a time-based TTL, and explicit revocation. `prune` sweeps
-expired ones (and optionally revoked tombstones). The internals are in
+bound a secret's life on writable backends (`keyring` and `vault`; `proton-pass` is
+read-only): a time-based TTL, and explicit revocation. `prune` sweeps expired ones (and
+optionally revoked tombstones). The internals are in
 [TTL & Revocation Internals](../security/ttl-revocation.md); this page covers usage.
 
 ## Secret lifecycle
@@ -23,7 +24,7 @@ expired ones (and optionally revoked tombstones). The internals are in
   <text x="186" y="45" text-anchor="middle" class="svg-edge-label">set [--ttl]</text>
   <rect x="234" y="20" width="232" height="68" rx="8" class="svg-box-tip"/>
   <text x="350" y="42" text-anchor="middle" class="svg-title">Active</text>
-  <text x="350" y="59" text-anchor="middle" class="svg-sub">Readable via resolveSecret</text>
+  <text x="350" y="59" text-anchor="middle" class="svg-sub">Readable by get / exec / MCP</text>
   <text x="350" y="75" text-anchor="middle" class="svg-mono">set --keep-ttl rotates value</text>
   <line x1="466" y1="40" x2="551" y2="40" class="svg-edge-dashed" marker-end="url(#lc-arrow)"/>
   <text x="510" y="32" text-anchor="middle" class="svg-edge-label">set fails</text>
@@ -50,7 +51,7 @@ expired ones (and optionally revoked tombstones). The internals are in
   <rect x="396" y="168" width="256" height="64" rx="8" class="svg-box-caution"/>
   <text x="524" y="191" text-anchor="middle" class="svg-title">REVOKED (tombstone)</text>
   <text x="524" y="208" text-anchor="middle" class="svg-sub">Value wiped immediately</text>
-  <text x="524" y="223" text-anchor="middle" class="svg-sub">Tombstone stays in keyring</text>
+  <text x="524" y="223" text-anchor="middle" class="svg-sub">Tombstone stays in backend</text>
   <line x1="140" y1="232" x2="140" y2="289" class="svg-edge" marker-end="url(#lc-arrow)"/>
   <text x="150" y="266" text-anchor="start" class="svg-edge-label">prune / delete</text>
   <line x1="548" y1="232" x2="548" y2="289" class="svg-edge" marker-end="url(#lc-arrow)"/>
@@ -58,10 +59,10 @@ expired ones (and optionally revoked tombstones). The internals are in
   <line x1="682" y1="88" x2="682" y2="289" class="svg-edge-dashed" marker-end="url(#lc-arrow)"/>
   <text x="673" y="131" text-anchor="end" class="svg-edge-label">delete</text>
   <rect x="44" y="292" width="662" height="50" rx="8" class="svg-box-dashed"/>
-  <text x="375" y="314" text-anchor="middle" class="svg-title">Removed from keyring (value &amp; metadata deleted)</text>
+  <text x="375" y="314" text-anchor="middle" class="svg-title">Removed from backend (value &amp; metadata deleted)</text>
   <text x="375" y="331" text-anchor="middle" class="svg-sub">opq delete &lt;name&gt;... removes a secret directly from any state</text>
 </svg>
-<figcaption>Lifecycle states enforced by <code>resolveSecret</code>. Over MCP, <code>EXPIRED</code>, <code>REVOKED</code>, <code>UPDATE-PENDING</code>, and absent names all collapse to <code>not_found</code> so the error channel cannot act as a policy-state oracle.</figcaption>
+<figcaption>Lifecycle states enforced on every secret read (see <a href="../security/ttl-revocation.html">TTL &amp; Revocation Internals</a>). Over MCP, <code>EXPIRED</code>, <code>REVOKED</code>, and absent names collapse to <code>not_found</code> so the error channel cannot act as a policy-state oracle (<code>UPDATE-PENDING</code> returns <code>backend_error</code>).</figcaption>
 </figure>
 
 ## TTL: expire on a timer
@@ -92,7 +93,7 @@ opq list
 ```
 
 TTL is access control, not auto-destruction. Expiry is enforced lazily on read and
-never mutates the keyring, so the plaintext stays in the keyring until you sweep it
+never mutates the backend, so the plaintext stays in the backend until you sweep it
 with [`prune`](#prune) or `delete` it. There is no resident daemon watching the clock;
 for eager destruction, run `opq prune` from cron or a systemd timer.
 
@@ -116,13 +117,13 @@ unexpired TTL.
 From v1.3.0, `set` marks an update pending before replacing the stored value. If the
 process crashes or the backend cannot finish the policy write, reads stay blocked and
 `opq list` shows `UPDATE-PENDING`. Retry `opq set NAME` with the intended value and TTL,
-or explicitly delete the interrupted item. All clients of the same keyring must be
+or explicitly delete the interrupted item. All clients of the same backend must be
 upgraded together; older clients do not understand this marker.
 
 ## Revocation: kill it now
 
 `opq revoke` is for a leaked secret. Unlike TTL expiry, it wipes the value from the
-keyring immediately and leaves a revoked tombstone:
+backend immediately and leaves a revoked tombstone:
 
 ```sh
 opq revoke ci_token
@@ -130,7 +131,7 @@ opq revoke ci_token
 
 After revocation, `get` / `exec` / MCP reads all refuse the value, `opq list` shows the
 name as `REVOKED` (distinct from never-existed), and the plaintext is already gone from
-the keyring.
+the backend.
 
 Re-set the name to bring it back (clears the tombstone):
 
@@ -146,7 +147,7 @@ opq delete ci_token
 
 ## prune
 
-TTL expiry leaves the plaintext in the keyring until swept. `opq prune` deletes every
+TTL expiry leaves the plaintext in the backend until swept. `opq prune` deletes every
 expired secret (value and policy). By default, `REVOKED` tombstones are preserved so
 operators keep a record that the name was revoked; pass `--include-revoked` to remove
 tombstones as well:

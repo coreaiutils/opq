@@ -19,8 +19,10 @@ the boundary and the residual risks.
   without shell interpolation. Environment visibility to same-user or privileged
   processes depends on the OS and is not an end-to-end confidentiality guarantee.
 - Swap-out of the primary secret buffers, which use `memguard` locked pages.
-  Redaction scratch and the copies required by native keyring APIs and `os/exec`
-  may live on the ordinary heap; memory locking is not an end-to-end guarantee.
+  Redaction scratch, transient remote-backend responses (such as `pass-cli` 1.x
+  full-vault JSON listings up to 8 MiB before wiping), and the copies required by
+  native keyring APIs and `os/exec` may live on the ordinary heap; memory locking is
+  not an end-to-end guarantee.
 - Intentional network exfiltration via the MCP `run_with_secrets` tool, blocked by
   default. On Linux, every MCP subprocess runs in a network namespace (`--unshare-net`), a
   private PID namespace (`--unshare-pid`), and a private `/proc`, so `curl`, DNS-label
@@ -62,9 +64,13 @@ the exploit behind each):
   credentials is total compromise. On Linux (Secret Service), any unsandboxed process
   running as the operator's UID can access stored credentials; sandboxed subprocesses
   launched by `opq mcp` or `opq exec --sandbox` are explicitly blocked from reaching
-  the D-Bus keyring socket (Linux bubblewrap). On macOS, `opq` uses HashiCorp Vault or
-  Proton Pass (with `VAULT_TOKEN` and `PROTON_PASS_*` scrubbed from child environments),
-  and Seatbelt blocks network and credential-agent access by default.
+  the D-Bus keyring socket (Linux bubblewrap). On macOS and remote backends (HashiCorp
+  Vault or Proton Pass), `VAULT_TOKEN` and `PROTON_PASS_*` are scrubbed from child
+  environments, and Seatbelt/bwrap block network and listed credential-agent sockets by
+  default; however, under `SandboxNet` and `SandboxNetAllowed`, `$HOME` is mounted
+  read-only without masking `~/.vault-token`, `pass-cli` session/config/cache files, or
+  shell dotfiles (`~/.bashrc`, `~/.zshrc`, `~/.profile`), and backend master tokens are
+  not registered with the redactor. See [Known residual side channels](#known-residual-side-channels).
 - Side channels in the legitimate consuming subprocess.
 - A malicious subprocess exfiltrating via a non-network path the sandbox does not cover
   (loopback service, kernel keyring, custom Unix socket).
@@ -82,7 +88,9 @@ the exploit behind each):
   1 MiB and output at 256 KiB per stream, and bounds subprocess waiting. These are
   operational limits, not CPU/memory quotas or a containment boundary. A hostile child
   can create a new process group; use OS resource isolation and a policy proxy for
-  adversarial programs. Native keyring calls cannot be interrupted while in flight.
+  adversarial programs. Native Linux keyring calls cannot be interrupted while in flight;
+  HashiCorp Vault HTTP requests and `pass-cli` subprocesses are context-cancellable and
+  bounded by a 15-second timeout.
 - `allow_network=true` exfil. When the AI opts in (audited as `network_allowed`), there
   is no opq-layer defense against it shipping the secret to an external host. That is the
   contract of the flag.
@@ -99,6 +107,15 @@ Reduced, not eliminated:
 - Custom Unix sockets the operator placed outside the masked paths
   (`~/.local/share/kwalletd/*.socket`, any AF_UNIX endpoint under `$HOME`). Use
   `isolation="full"` for a complete filesystem view.
+- On-disk remote-backend credentials under `SandboxNet` / `SandboxNetAllowed`. Because
+  `$HOME` is readable under those profiles and backend master credentials (`VAULT_TOKEN`,
+  `PROTON_PASS_*`) are not registered with the redactor, a sandboxed child can read
+  `~/.vault-token`, `pass-cli` state/config files (or targets of `PROTON_PASS_*_FILE`),
+  or shell dotfiles exporting those variables and print them unredacted (or, under
+  `allow_network: true`, contact Vault/Proton directly). For untrusted agents using Vault
+  or Proton Pass, use `isolation="full"`, keep backend tokens out of readable dotfiles
+  and `~/.vault-token`, or isolate the agent under a separate OS principal via
+  `examples/policy-proxy`.
 
 ## High-risk deployments
 

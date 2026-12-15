@@ -22,7 +22,7 @@ invoking commands with your secrets:
     </marker>
   </defs>
   <rect x="10" y="10" width="700" height="78" rx="8" class="svg-lane"/>
-  <text x="22" y="26" class="svg-accent-note">1. CLI opq exec — Trusted human workflow</text>
+  <text x="22" y="26" class="svg-accent-note">1. CLI opq exec: Trusted human workflow</text>
   <rect x="22" y="34" width="116" height="44" rx="6" class="svg-box-note"/>
   <text x="80" y="53" text-anchor="middle" class="svg-title">Human</text>
   <text x="80" y="68" text-anchor="middle" class="svg-sub">CLI caller</text>
@@ -39,7 +39,7 @@ invoking commands with your secrets:
   <text x="626" y="53" text-anchor="middle" class="svg-title">Redacted stream</text>
   <text x="626" y="68" text-anchor="middle" class="svg-sub">raw · b64 · hex</text>
   <rect x="10" y="100" width="700" height="78" rx="8" class="svg-lane"/>
-  <text x="22" y="116" class="svg-accent-warn">2. MCP Sandbox (opq mcp) — Semi-trusted coding agent</text>
+  <text x="22" y="116" class="svg-accent-warn">2. MCP Sandbox (opq mcp): Semi-trusted coding agent</text>
   <rect x="22" y="124" width="116" height="44" rx="6" class="svg-box-warn"/>
   <text x="80" y="143" text-anchor="middle" class="svg-title">AI Agent</text>
   <text x="80" y="158" text-anchor="middle" class="svg-sub">MCP client</text>
@@ -56,7 +56,7 @@ invoking commands with your secrets:
   <text x="626" y="143" text-anchor="middle" class="svg-title">Redacted output</text>
   <text x="626" y="158" text-anchor="middle" class="svg-sub">256 KiB cap / stream</text>
   <rect x="10" y="190" width="700" height="78" rx="8" class="svg-lane"/>
-  <text x="22" y="206" class="svg-accent-tip">3. Policy Proxy — Untrusted / adversarial agent (strongest boundary)</text>
+  <text x="22" y="206" class="svg-accent-tip">3. Policy Proxy: Untrusted / adversarial agent (strongest boundary)</text>
   <rect x="22" y="214" width="116" height="44" rx="6" class="svg-box-tip"/>
   <text x="80" y="233" text-anchor="middle" class="svg-title">AI Agent</text>
   <text x="80" y="248" text-anchor="middle" class="svg-sub">separate OS user</text>
@@ -78,40 +78,34 @@ invoking commands with your secrets:
 
 | Property | CLI `opq exec` | MCP Sandbox (`opq mcp`) | Policy Proxy (`examples/policy-proxy`) |
 | --- | --- | --- | --- |
-| **Caller picks command & args?** | Yes | Yes (audited) | No — operator-fixed per named tool (`{}` input) |
+| **Caller picks command & args?** | Yes | Yes (audited) | No: operator-fixed per named tool (`{}` input) |
 | **OS Sandbox** | Optional (`--sandbox net\|full`) | Always on (`bwrap` / Seatbelt) | Always on + separate OS principal |
 | **Network default** | Host network | Blocked (`allow_network: true` opt-in) | Per-operation policy only |
 | **Output returned** | Redacted stream | Redacted, 256 KiB cap per stream | Booleans only (`succeeded`, `timed_out`) |
 | **Secret names visible?** | Yes (`opq list`) | Filtered names (`list_secrets`) | None (opaque operation names only) |
 | **Best for** | Human developer workflows | Trusted coding agents (Claude Code, Cursor) | Untrusted or adversarial agents |
 
-The isolation profiles below are described with their Linux (bwrap) primitives; macOS
-enforces the same profiles via Seatbelt, with the two divergences (no empty `/tmp`;
-allow-default `SandboxFull`) noted in [The Sandbox](../security/sandbox.md#macos-seatbelt).
+The isolation profiles below are summarized with their Linux (`bwrap`) primitives; macOS
+enforces the same profiles via Seatbelt with two divergences: all filesystem writes
+(including `/tmp` and `/dev/null`, so shell idioms like `2>/dev/null` fail) are denied,
+and `SandboxFull` is allow-default with targeted denies. See
+[The Sandbox](../security/sandbox.md#macos-seatbelt) for the complete Linux and macOS
+profile tables and masked socket/path lists.
 
 ## Isolation profiles
 
 `run_with_secrets` takes an `isolation` parameter that selects the profile:
 
-| Profile | `isolation` value | Filesystem | Network |
-| --- | --- | --- | --- |
-| SandboxNet (default) | `"net"` or `"readonly"` | Host root read-only (`--ro-bind / /`); sensitive sockets masked. | Blocked (`--unshare-net`). |
-| SandboxNetAllowed | `"net"` / `"readonly"` + `allow_network: true` | Same as SandboxNet. | Allowed. |
-| SandboxFull | `"full"` | tmpfs `/home` + `/tmp`; only `/usr`, `/etc`, `/lib*`, `/bin`, `/sbin` ro-bound. | Blocked. |
+- **`"net"` / `"readonly"` (default, `SandboxNet`):** read-only host root with network
+  egress blocked and sensitive paths masked (audit and policy directories, D-Bus,
+  container-runtime sockets, and home credential agents).
+- **`"net"` / `"readonly"` + `allow_network: true` (`SandboxNetAllowed`):** keeps the
+  same filesystem and socket masks while allowing network egress.
+- **`"full"` (`SandboxFull`):** blocks network egress and hides the host home and temp
+  directories; use when the subprocess should not read the host filesystem at all.
 
-`"readonly"` is accepted as a descriptive alias for `"net"`. The default profile gives
-the subprocess a complete, read-only view of the host filesystem with a set of
-sensitive paths masked out:
-
-- `/run/user`, `/tmp`, `/dev/shm`, and the audit directory (tmpfs).
-- The session and system D-Bus sockets (`/run/user/$UID/bus`, `/run/dbus`).
-- Every detected container-runtime socket (Docker, containerd, podman, CRI-O, k3s,
-  libvirt, LXD, Incus, Avahi, BuildKit, snapd).
-- Home-directory credential agents (`$HOME/.gnupg`, `$HOME/.docker/run/docker.sock`).
-
-`isolation: "full"` goes further: the subprocess sees an empty home and a fresh
-writable `/tmp`, with only the minimal system directories. Use it when the subprocess
-should not see the host filesystem at all.
+See [The Sandbox](../security/sandbox.md) for the exact Linux bind/mask list and macOS
+Seatbelt rules.
 
 ```jsonc
 run_with_secrets({
@@ -154,7 +148,8 @@ the operator sees that it asked. Gate it with a policy proxy for untrusted agent
 
 ## opq exec --sandbox from the CLI
 
-The CLI `exec` command can opt into the same sandboxing for human-driven runs:
+The CLI `exec` command can opt into the same sandboxing for human-driven runs (`--sandbox`
+accepts `none`, `net`, or `full`; `readonly` is an MCP-only alias for `net`):
 
 ```sh
 opq exec --sandbox net --env TOK=api_token -- ./script.sh
@@ -165,37 +160,22 @@ command.
 
 ## The policy-proxy pattern
 
-The opq CLI is a building block for trusted consuming programs. For an untrusted agent,
-put an operator-controlled MCP server in front of the private `opq mcp` process. The
-repository includes a runnable example at `examples/policy-proxy/`:
+For an untrusted or adversarial agent, put an operator-controlled MCP server in front of
+a private `opq mcp` process so the agent can only invoke pre-approved, zero-argument
+operations and receives only `succeeded` and `timed_out` booleans (no arbitrary commands,
+no `list_secrets`, no `audit_tail`, and no upstream output forwarding). The repository
+includes a runnable example at
+[`examples/policy-proxy/`](https://github.com/alexrios/opq/tree/main/examples/policy-proxy):
 
 ```sh
 go build -o /tmp/opq-policy-proxy ./examples/policy-proxy
 go test -race ./examples/policy-proxy
 ```
 
-The operator installs that binary, the opq binary, approved consumer programs, and a JSON
-policy outside agent-writable paths. The supplied policy approves no operations. Each
-approved operation fixes an absolute command, every argument, the exact secret mapping,
-timeout, network permission, and isolation profile (plus an optional `description`). The
-proxy exposes one named tool per operation, each accepting only `{}`. It exposes no
-arbitrary command, secret-list, or audit passthrough tool.
-
-The proxy discards upstream output, errors, and metadata. Its only response fields are
-`succeeded` and `timed_out`; it does not rely on output padding to hide secret-dependent
-content or lengths. Closed input schemas and runtime validation reject caller-supplied
-arguments. Per-operation deadlines and a two-call concurrency limit bound execution. Client
-disconnect and shutdown signals cancel active requests before the proxy closes its private
-upstream session, allowing opq to clean up consuming subprocesses.
-See `examples/policy-proxy/README.md` for configuration, installation, and a local smoke
-operation.
-
-The deployment must also deny the agent direct access to opq, the keyring, and the trusted
-programs' writable inputs. A wrapper cannot constrain an agent with unrestricted shell
-access as the same OS principal. For network operations, review the fixed consumer's
-redirect handling, ambient proxies, native configuration loading, and endpoint behavior.
-The example fixes the permission to use the network; it is not a destination firewall.
-Never expand credentials into shell arguments; consumers read them directly from the
-environment. Approved operations still disclose coarse status and timing, which the
-operator must review. The [Threat Model](../security/threat-model.md) describes the
-remaining limits.
+Run the proxy under a separate OS principal from the agent, deny the agent direct access
+to `opq` and the configured secret backend, and review every approved consuming program
+before adding it to the policy. See
+[`examples/policy-proxy/README.md`](https://github.com/alexrios/opq/blob/main/examples/policy-proxy/README.md)
+for the complete JSON schema, backend environment propagation (including macOS / Vault /
+Proton Pass setup), runtime limits, and hardening requirements, and the
+[Threat Model](../security/threat-model.md) for remaining limits.

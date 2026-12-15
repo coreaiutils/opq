@@ -42,11 +42,12 @@ bwrap \
   --unshare-pid              # private PID namespace
   --unshare-net              # no network route
   --die-with-parent          # child dies if opq dies
-  --new-session              # detach from controlling TTY (no TIOCSTI injection)
+  --new-session              # detach from controlling TTY (no TIOCSTI terminal input injection)
   --tmpfs /tmp               # writable scratch that dies with the process
   --tmpfs /run/user          # mask the session bus + runtime dir
   --tmpfs /dev/shm
   --tmpfs <auditDir>         # mask the audit log
+  --tmpfs <policyDir>        # mask the policy transaction lock
   ... runtime-socket masks ...
   ... home-dir socket masks ...
 ```
@@ -72,7 +73,7 @@ filesystem-namespaced, not network-namespaced.
 Without this, the AI could `cat ~/.local/state/opq/audit.log` and read every
 `caller="cli"` entry the [audit filter](./audit-integrity.md) was designed to hide, plus
 the `raw_exit` and `elapsed_ms` tokens the message allowlist strips. The directory is
-resolved with `filepath.EvalSymlinks` (TOCTOU defense), `prepareAuditDir` ensures the
+resolved with `filepath.EvalSymlinks` (time-of-check/time-of-use (TOCTOU) defense), `prepareAuditDir` ensures the
 mount target exists, and `WrapCommand` fails closed if neither `HOME` nor `XDG_STATE_HOME`
 is set.
 
@@ -124,10 +125,14 @@ the sandbox view. Use it when the subprocess should not see the host filesystem 
 
 Not masked: custom AF_UNIX sockets the operator placed outside the canonical `/run` tree
 and outside `.gnupg` / `.docker/run/` under `$HOME` (for example
-`~/.local/share/kwalletd/*.socket`), loopback channels to co-resident services, timing
-side-channels, kernel-keyring inheritance, and pre-compromise of host binaries under
-`/usr`. `isolation="full"` is the way out for those, not piecemeal additions to the mask
-list.
+`~/.local/share/kwalletd/*.socket`), on-disk remote-backend credentials under `$HOME`
+(`~/.vault-token`, `pass-cli` session/config/cache files, or shell dotfiles such as
+`~/.bashrc`, `~/.zshrc`, and `~/.profile` that export `VAULT_TOKEN` or `PROTON_PASS_*`;
+none of these are registered with the redactor), loopback channels to co-resident
+services, timing side-channels, kernel-keyring inheritance, and pre-compromise of host
+binaries under `/usr`. Use `isolation="full"`, keep remote-backend tokens out of readable
+files in `$HOME`, or isolate the agent under a separate OS principal via
+`examples/policy-proxy` rather than relying on piecemeal additions to the mask list.
 
 ## macOS (Seatbelt)
 
@@ -161,25 +166,35 @@ before the Seatbelt check), and `WrapCommand` fails closed if neither `HOME` nor
 
 Two deliberate divergences from the Linux backend:
 
-- **No empty `/tmp`.** Seatbelt can allow or deny a path but cannot overlay an empty
-  tmpfs, so where Linux `SandboxNet` gives a fresh writable `/tmp`, macOS denies all
-  writes. This is *stronger* against the two-call exfil chain (nothing can be staged for a
-  later call to read) but means a subprocess that needs scratch space fails under the
-  sandbox; run such commands via the CLI with `--sandbox=none` after review.
+- **No empty `/tmp` (all writes denied, including `/dev/null`).** Seatbelt can allow or
+  deny a path but cannot overlay an empty tmpfs, so where Linux `SandboxNet` gives a
+  fresh writable `/tmp`, macOS `(deny file-write*)` denies all writes, including `/tmp`
+  and `/dev/null` (so shell idioms such as `2>/dev/null` fail inside the sandbox). This
+  is *stronger* against the two-call exfil chain (nothing can be staged for a later call
+  to read) but means a subprocess that needs scratch space or `/dev/null` redirection
+  fails under the sandbox; run such commands via the CLI with `--sandbox=none` after
+  review.
 - **`SandboxFull` is allow-default with denies**, not Linux's deny-default
   `--unshare-all` + minimal binds. It delivers the documented guarantee (no network, no
   `$HOME`/`/tmp` reads, read-only FS) but is less hermetic; a deny-default SBPL profile
-  that still lets arbitrary binaries dyld-load reliably is far more fragile.
+  that still lets arbitrary binaries dyld-load reliably is far more fragile. As on Linux,
+  `SandboxNet` and `SandboxNetAllowed` leave readable files under `$HOME` (such as
+  `~/.vault-token`, `pass-cli` state files, and shell dotfiles) exposed; use
+  `isolation="full"` or `examples/policy-proxy` under a separate OS principal for
+  untrusted agents.
 
 The startup probe is `sandbox-exec -p '(version 1)(allow default)' /usr/bin/true`; a host
-where Seatbelt is wedged by MDM policy fails at startup rather than at the first tool call.
+where Seatbelt is wedged by Mobile Device Management (MDM) policy fails at startup rather
+than at the first tool call.
 
 ## Startup probe
 
-`opq mcp` runs a no-op `bwrap --unshare-net --unshare-pid -- true` probe at startup. If
-AppArmor, seccomp, or a missing `CONFIG_USER_NS` blocks unprivileged namespace creation,
-the server stops with a clear error instead of failing at the first tool call. The macOS
-equivalent is described in the [macOS section](#macos-seatbelt) above.
+`opq mcp` runs a no-op
+`bwrap --ro-bind / / --unshare-net --unshare-pid --die-with-parent --new-session true`
+probe at startup. If AppArmor, seccomp, or a missing `CONFIG_USER_NS` blocks unprivileged
+namespace creation, the server stops with an error naming the failed check instead of
+failing at the first tool call. The macOS equivalent is described in the
+[macOS section](#macos-seatbelt) above.
 
 ## Policy transaction lock
 

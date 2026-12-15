@@ -42,7 +42,7 @@ does not close encoding, output-content, timing, or permitted network channels.
 Every `.go` file lives in the repository root under one `package main`: no `internal/`
 tree, no sub-packages. The reasons:
 
-- The codebase is small (~4k non-test lines). Package boundaries earn their keep an order
+- The codebase is small. Package boundaries earn their keep an order
   of magnitude larger, or when a second binary or external library boundary forces a seam;
   neither applies.
 - The guarantees are enforced by tests against unexported internals
@@ -83,5 +83,4 @@ standard-library advisories reported reachable by `govulncheck`; Go 1.27.5 conta
 their reported fixes.
 `golang.org/x/crypto` remains pinned at v0.52.0.
 Run `mise run vulncheck` after toolchain or dependency changes; the scan distinguishes
-reachable symbols from affected packages or modules that are not called. A successful
-scan is evidence against known advisories, not proof that the program has no defects.
+reachable symbols from affected packages or modules that are not called.

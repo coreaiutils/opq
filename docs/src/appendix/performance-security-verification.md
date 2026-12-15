@@ -1,13 +1,17 @@
 # Performance and Security Verification
 
-Verified on 2026-10-23 using Go 1.26.10, macOS/arm64, Apple M4. Tests use synthetic
-values and temporary files; no stored credentials were created, changed, or deleted.
-The comparison baseline is commit `db0f6cf`.
+Historical benchmark snapshot recorded on 2026-10-23 using Go 1.26.10, macOS/arm64,
+Apple M4 (baseline commit `db0f6cf`). For the current Go toolchain pin (`Go 1.27.5` in
+`go.mod` and `mise.toml`), see
+[Design Decisions: Supply-chain posture](../security/design-decisions.md#supply-chain-posture).
+Tests use synthetic values and temporary files; no stored credentials were created,
+changed, or deleted.
 
 ## Measured performance
 
-Both implementations were benchmarked with Go 1.26.10. Values below are medians of
-three runs. These are isolated synthetic workloads, not end-to-end CLI latency claims.
+Both implementations in the 2026-10-23 snapshot were benchmarked with Go 1.26.10. Values
+below are medians of three runs. These are isolated synthetic workloads, not end-to-end
+CLI latency claims.
 
 | Workload | Baseline | Updated |
 | --- | ---: | ---: |
@@ -60,10 +64,11 @@ SIGTERM. Both paths canceled the operation and reaped the upstream process in
 The original subprocess pattern let an 80 ms deadline wait roughly 780 ms for a
 descendant's pipes. New tests use a 10-second descendant and require bounded return.
 
-Re-run functional verification:
+Re-run functional and end-to-end verification:
 
 ```sh
 mise run check
+mise run e2e
 mise exec -- go test -race -count=1 -timeout=2m ./...
 mise exec -- go test -race -tags=integration -run '^TestSandbox' -count=1 -timeout=2m ./...
 mise exec -- go test -run '^$' -fuzz '^FuzzRedactEncodedChunkBoundaries$' -fuzztime=5s -parallel=2
@@ -72,10 +77,19 @@ mise run vulncheck
 mise run docs
 ```
 
-The previous Go 1.26.4 scan reported 11 reachable standard-library advisories. The
-Go 1.26.10 scan reports zero reachable advisories; uncalled affected dependencies
-are still reported separately. This is evidence about known advisories, not a proof
-that the program contains no vulnerabilities.
+`mise run e2e` executes `scripts/e2e.py verify`, a stdlib-only Python 3 harness that
+builds `opq` and `examples/policy-proxy`, starts an isolated `hashicorp/vault:1.19` dev
+container on an ephemeral localhost port, runs the Vault, MCP, policy-proxy, and Proton
+Pass E2E suites against an isolated `XDG_STATE_HOME`, and cleans up the container
+afterward. Use `mise run e2e:up` and `mise run e2e:down` to manage the Vault container
+for manual testing, `mise run smoke` for a quick Linux Secret Service smoke check, and
+`mise run release:check` / `mise run release:snapshot` to validate `.goreleaser.yaml`.
+
+In the 2026-10-23 snapshot, the previous Go 1.26.4 scan had reported 11 reachable
+standard-library advisories, while the Go 1.26.10 scan reported zero reachable
+advisories on that date (uncalled affected dependencies were still reported separately).
+The repository has since bumped to Go 1.27.5 for later stdlib advisories; see
+[Design Decisions: Supply-chain posture](../security/design-decisions.md#supply-chain-posture).
 
 ## Boundaries
 

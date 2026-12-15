@@ -1,7 +1,14 @@
 # Quick Start
 
 Five commands, assuming `opq` is [installed](./installation.md) and `opq doctor` passes.
-This first run stays local, so it needs no API key and no network.
+On Linux, this uses your local Secret Service keyring out of the box with no API key or
+network required.
+
+> **macOS and remote backends:** Local macOS Keychain storage is not supported, and
+> `proton-pass` is read-only (`set` and `delete` return a read-only error). On macOS,
+> point `opq` at a writable HashiCorp Vault instance (for example a local Vault dev
+> server) by exporting `OPQ_BACKEND=vault`, `VAULT_ADDR`, and `VAULT_TOKEN` before
+> running these commands. See [Backends](../appendix/backends.md).
 
 ```sh
 # 1. Store a secret under the name "demo_key"
@@ -14,30 +21,31 @@ opq list
 opq exec --env API=demo_key -- sh -c 'echo "leaked: $API"'
 # → leaked: [REDACTED:API]
 
-# 4. Review what happened
-opq audit --tail 10
-
-# 5. Clean up
+# 4. Clean up
 opq delete demo_key
+
+# 5. Review what happened
+opq audit --tail 10
 ```
 
 The subprocess received `super-secret-value` in `$API` and tried to print it; `opq`
-scanned the output and replaced the value with `[REDACTED:API]` before it came back.
-That redaction is the core promise, and it just worked offline.
+scanned the output and replaced the value with `[REDACTED:API]` before returning it.
+Raw, base64, and hex forms of the value are redacted on stdout and stderr before they
+leave `opq`.
 
 `set` reads the value from stdin (never argv, so it stays out of shell history and `ps`
 output). `list` prints names only. `exec` resolves `demo_key`, injects its value as
-`API`, and scans the output; the base64 and hex forms of the value are caught too, and
-the `[REDACTED:API]` token uses the env var name. `audit` shows the `set`,
-`exec_inject`, and `delete` entries.
+`API`, and scans the output; the `[REDACTED:API]` token uses the env var name. `delete`
+removes the demo entry, and `audit` shows the `set`, `list`, `exec_inject`, and `delete`
+entries.
 
-## Use it for real
+## Using real credentials
 
 Swap the demo for a real credential and command. `--env VAR=secret_name` (or `-e VAR=secret_name`)
 maps an environment variable (left side) to a stored `opq` secret name (right side);
 when both names match, shorthand `-e VAR` maps `VAR=VAR`.
 
-Prefer tools and SDKs that read credentials directly from their environment — the secret
+Prefer tools and SDKs that read credentials directly from their environment so the secret
 never leaves the process environment or touches command arguments:
 
 ```sh

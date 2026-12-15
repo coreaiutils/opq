@@ -5,7 +5,7 @@
 
 > **Status:** Linux (Secret Service keyring, HashiCorp Vault, Proton Pass) and macOS (pure-Go binary + Seatbelt sandbox with HashiCorp Vault or Proton Pass) supported. Backends: OS keyring (Linux default), HashiCorp Vault, and Proton Pass (read-only).
 
-An **AI-safe secrets CLI**: stores secrets in your OS keyring and lets programs (and AI agents) use them with output redaction against accidental disclosure. Invoked as `opq`.
+An **AI-safe secrets CLI**: reads secrets from your configured backend (Linux Secret Service keyring, HashiCorp Vault, or Proton Pass) and lets programs (and AI agents) use them with output redaction against accidental disclosure. Invoked as `opq`.
 
 ```sh
 opq exec --env OPENAI_API_KEY=openai_key -- ./my-client  # ok: secret injected, output redacted
@@ -28,16 +28,16 @@ Verify your backend, sandbox, audit log, and policy state in one step:
 opq doctor
 ```
 
-Backends by platform:
+Backends by platform (see [Backends](docs/src/appendix/backends.md) for configuration, environment variables, and limits):
 
-- **Linux:** OS keyring via an unlocked Secret Service session (gnome-keyring / KWallet / KeePassXC), plus HashiCorp Vault (`--backend vault`) and Proton Pass (`--backend proton-pass`, read-only).
-- **macOS:** pure-Go binary with Seatbelt (`sandbox-exec`) sandbox using `--backend vault` (HashiCorp Vault) or `--backend proton-pass` (Proton Pass, read-only). Local macOS Keychain storage is not supported; set `OPQ_BACKEND=vault` or `OPQ_BACKEND=proton-pass` (or pass `--backend`).
+- **Linux:** Secret Service keyring by default, plus HashiCorp Vault (`--backend vault`) and Proton Pass (`--backend proton-pass`, read-only).
+- **macOS:** pure-Go binary with built-in Seatbelt (`sandbox-exec`) sandbox using `--backend vault` or `--backend proton-pass` (local macOS Keychain storage is not supported).
 
 The MCP sandbox is implemented on both Linux (via **bubblewrap**, `bwrap`) and macOS (via `sandbox-exec` / Seatbelt, built in); other platforms accept only `--sandbox=none`.
 
 ## Quick Start
 
-Try it offline in 30 seconds — no API key or network required:
+Try it locally in 30 seconds on a writable backend (Linux Secret Service out of the box, or a local HashiCorp Vault dev server with `OPQ_BACKEND=vault`; `proton-pass` is read-only):
 
 ```sh
 # 1. Store a secret (reads from stdin or a hidden prompt, never argv)
@@ -80,7 +80,7 @@ claude mcp add opq -- opq mcp
 }
 ```
 
-GUI clients often start with a minimal `PATH`; if the client cannot find `opq`, set `"command"` to the full path from `which opq` (for example `/opt/homebrew/bin/opq`). See the [MCP setup tutorial](https://alexrios.github.io/opq/tutorials/mcp-claude-code.html) for per-client config file paths and VS Code's `.vscode/mcp.json` format.
+GUI clients often start with a minimal `PATH`; if the client cannot find `opq`, set `"command"` to the full path from `which opq` (for example `/opt/homebrew/bin/opq` on Apple Silicon macOS or `/usr/local/bin/opq` on Linux / Intel macOS). On macOS or other non-keyring backends, also pass `OPQ_BACKEND` and backend variables in an `"env"` object. See the [MCP setup tutorial](https://alexrios.github.io/opq/tutorials/mcp-claude-code.html) for per-client config paths, `"env"` examples, and VS Code's `.vscode/mcp.json` format.
 
 ## Claude Code skill
 
@@ -101,16 +101,25 @@ mise run docs        # build to docs/book/
 mise run docs:serve  # live-reload preview at http://localhost:3000
 ```
 
-## Upgrade to v1.3.0
+## Upgrading
 
-Stop existing `opq` MCP, policy-proxy, and `exec` processes before upgrading, then restart them with the new binary. Older binaries do not understand interrupted policy updates and must not access the same keyring concurrently. See the [release and upgrade notes](https://alexrios.github.io/opq/appendix/version-history.html#v130).
+Stop existing `opq` MCP, policy-proxy, and `exec` processes before upgrading, then restart them with the new binary.
+
+- **macOS users upgrading from v1.5.x or earlier:** local macOS Keychain storage (`vault.enc`, `opq migrate`) has been removed; configure `--backend vault` or `--backend proton-pass` instead (see [Backends](docs/src/appendix/backends.md)).
+- **Upgrading from `< v1.3.0`:** older binaries do not understand interrupted policy updates (`UPDATE-PENDING`) and must not access the same backend concurrently.
+
+See the [version and upgrade history](https://alexrios.github.io/opq/appendix/version-history.html).
 
 ## Development
 
 ```sh
 mise run check       # vet + test + build
+mise run e2e         # full E2E suite (Vault container + MCP + policy-proxy + Proton Pass)
 mise run vulncheck   # govulncheck ./...
+mise run docs        # build mdbook to docs/book/
 ```
+
+See [Performance & Security Verification](https://alexrios.github.io/opq/appendix/performance-security-verification.html) for race, fuzz, and E2E test details.
 
 ## License
 

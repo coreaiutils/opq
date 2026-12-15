@@ -14,8 +14,8 @@ not a side channel. Code: `audit.go`, `mcp_audit_filter.go`, `mcp_audit_tail.go`
 Appends and tail reads serialize across processes through a dedicated `audit.lock` file
 (separate from `audit.log`, never rotated). `appendAuditInternal` takes the in-process
 `auditMu`, then `LOCK_EX` on `audit.lock`. `tailAudit` takes `auditMu`, then `LOCK_SH` on
-a freshly-opened `audit.lock` fd, a distinct OFD from the writer's cached fd, so flock
-self-conflicts work in-process.
+a freshly-opened `audit.lock` fd, a distinct open file description (OFD) from the
+writer's cached fd, so flock self-conflicts work in-process.
 
 Rotation (at 10 MiB, keeping one `audit.log.1`) never drops the lock, so readers cannot
 observe torn or duplicated entries even when a writer rotates mid-read. Before each
@@ -35,6 +35,10 @@ retains the full-history behavior within that cap.
 
 Do not open `audit.log` for write outside `appendAuditInternal`, or read it outside
 `tailAudit`.
+
+Audit writes are fail-open: on the first storage error in a process lifetime (excluding
+context cancellation), `AppendAuditContext` prints a single warning to stderr
+(`opq: AUDIT LOG WRITE FAILED: ...`) and execution continues.
 
 ## No raw backend errors in the log
 

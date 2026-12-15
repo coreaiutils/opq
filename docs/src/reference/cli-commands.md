@@ -1,8 +1,9 @@
 # CLI Commands
 
 The complete `opq` command surface. Secret operations are recorded in the
-[audit log](./audit-log.md); `opq audit`, `opq info`, `opq doctor`, and `opq completion`
-do not read secret values, and `opq audit` is a read-only view that does not log itself.
+[audit log](./audit-log.md); `opq info` records a `list` entry without reading secret
+values, while `opq audit`, `opq doctor`, and `opq completion` neither read secret values
+nor write audit entries.
 
 | Command | Behavior |
 | --- | --- |
@@ -78,8 +79,8 @@ as status on the parent name, not as separate entries. Possible annotations:
 | `--status <state>` | Filter output: `all` (default), `active`, `expired`, `revoked`, or `pending`. |
 
 On a TTY (default mode without `--json`), columns are aligned with relative expiry times
-(for example `expires in 4h (2026-06-14 12:00 UTC)`) and subtle ANSI emphasis respecting
-`NO_COLOR`; if zero secrets match, a helpful message is printed to stderr. When stdout is
+(for example `expires in 4h (2026-06-14 12:00 UTC)`) and ANSI emphasis respecting
+`NO_COLOR`; if zero secrets match, a notice is printed to stderr. When stdout is
 not a TTY (piped/redirected) in default mode, output preserves the `<name>` /
 `<name>\t<status>` format for script compatibility.
 
@@ -89,12 +90,13 @@ not a TTY (piped/redirected) in default mode, output preserves the `<name>` /
 opq info <name> [--json]
 ```
 
-Inspects metadata for a single secret without ever reading its plaintext value. Displays
+Inspects metadata for a single secret without ever reading its plaintext value (recorded
+in the audit log as a `list` event with `secret_name`). Displays
 the secret `name`, `backend`, `status` (`active`, `expires ...`, `EXPIRED`, `REVOKED`,
-`UPDATE-PENDING`, or `meta-error`), `created_at`, `expires_at` (with human-friendly
+`UPDATE-PENDING`, or `meta-error`), `created_at`, `expires_at` (with relative
 remaining or elapsed time), and `revoked_at`. Pass `--json` for machine-readable output.
 
-Returns a clear error pointing to `opq list` if neither a secret key nor companion
+Returns a not-found error pointing to `opq list` if neither a secret key nor companion
 metadata exists for `<name>`.
 
 ## `opq get`
@@ -114,7 +116,7 @@ It refuses unless all three hold:
 2. `OPQ_I_AM_HUMAN=1` is set inline on the command, and
 3. you retype the secret's name on the controlling terminal (`/dev/tty`) when prompted.
 
-Failing the gate writes a `denied` audit entry and aborts before any keyring access.
+Failing the gate writes a `denied` audit entry and aborts before any backend access.
 
 ## `opq exec`
 
@@ -133,10 +135,11 @@ base64/hex forms, is replaced with `[REDACTED:VAR]`.
 - `--sandbox none|net|full`: Wraps the child in the OS-native sandbox (`bwrap` on Linux,
   `sandbox-exec`/Seatbelt on macOS) using the same profiles as the
   [MCP tool](../tutorials/sandbox-and-hardening.md#isolation-profiles). Defaults to
-  `none` on the CLI.
+  `none` on the CLI. Accepts `none`, `net`, or `full` only (`readonly` is an MCP-only
+  alias for `net`).
 - `--no-redact`: Disables redaction and is gated identically to `get --plaintext` (TTY +
   `OPQ_I_AM_HUMAN=1` + retype `no-redact` on the controlling terminal); the gate runs
-  before any keyring access, and refusal writes a `denied` audit entry with
+  before any backend access, and refusal writes a `denied` audit entry with
   `Message="no_redact_refused:<reason>"`.
 
 `^C` is forwarded to the child, and so is a second `^C`, so you can escape a hung child.
@@ -156,7 +159,7 @@ item or tombstone (`opq delete old_key stale_key`).
 opq revoke <name>
 ```
 
-Wipes the value from the keyring immediately and writes a revoked tombstone. Reads are
+Wipes the value from the secret store immediately and writes a revoked tombstone. Reads are
 refused until the name is re-set or deleted. See
 [TTL & Revocation](../tutorials/ttl-and-revocation.md).
 
@@ -167,7 +170,7 @@ opq prune [--dry-run] [--include-revoked]
 ```
 
 Deletes every expired secret (value and policy). `--dry-run` lists what would be removed
-without modifying the keyring. Pass `--include-revoked` (works with `--dry-run`) to also
+without modifying the secret store. Pass `--include-revoked` (works with `--dry-run`) to also
 clean up `REVOKED` tombstones.
 
 `opq prune` completes the full sweep, reports each error, and returns a non-zero exit
@@ -181,12 +184,12 @@ opq audit [-n|--tail N] [--all] [--json] [--caller cli|mcp] [--action <action>] 
 
 Prints audit-log entries with full operator detail, unfiltered by the MCP AI allowlist.
 Unlike the MCP `audit_tail` tool (which caps `n` at 200), the CLI imposes **no 200-entry
-cap** — pass any positive `-n` / `--tail` or use `--all` to read every available entry
+cap**: pass any positive `-n` / `--tail` or use `--all` to read every available entry
 across the active log and one historical rotation (`audit.log.1`).
 
 | Flag | Behavior |
 | --- | --- |
-| `-n`, `--tail N` | Show the last `N` matching entries across active + rotated log. |
+| `-n`, `--tail N` | Show the last `N` matching entries across active + rotated log (default `20`). |
 | `--all` | Show all available matching entries across active + rotated log. |
 | `--json` | Emit raw JSONL even when stdout is a TTY. |
 | `--caller cli\|mcp` | Filter by caller before applying `--tail`. |
@@ -195,7 +198,7 @@ across the active log and one historical rotation (`audit.log.1`).
 
 Filters run **before** taking the trailing `N` entries, so `opq audit -n 20 --action denied`
 returns the last 20 denied events. On a TTY (unless `--json` is set), entries render as an
-aligned table (`TIME`, `CALLER`, `ACTION`, `SECRET`, `DETAIL`) with subtle emphasis on
+aligned table (`TIME`, `CALLER`, `ACTION`, `SECRET`, `DETAIL`) with ANSI emphasis on
 `denied`, `redaction_disabled`, and `network_allowed` (respecting `NO_COLOR`). On pipes
 or with `--json`, `opq audit` emits raw JSONL. See the [Audit Log reference](./audit-log.md).
 
@@ -205,20 +208,23 @@ or with `--json`, `opq audit` emits raw JSONL. See the [Audit Log reference](./a
 opq doctor [--json]
 ```
 
-Runs a read-only diagnostic health check of the `opq` runtime environment and reports
-`OK`, `WARN`, or `FAIL` for each subsystem (never reads secret values):
+Runs 6 read-only diagnostic health checks of the `opq` runtime environment and reports
+`OK`, `WARN`, or `FAIL` for each (never reads secret values):
 
-1. **Binary & platform:** resolved `opq` version, OS, and architecture.
-2. **Secret backend:** opens the configured backend and lists key counts, with remediation
-   if the Linux Secret Service session is locked or no backend is configured on macOS.
-3. **Subprocess sandbox:** runs the OS sandbox availability probe (`bwrap` on Linux,
-   `sandbox-exec`/Seatbelt on macOS).
-4. **Audit log health:** verifies directory permissions (`0700`), symlink safety,
+1. **Binary (`binary`):** resolved `opq` version, OS, and architecture.
+2. **Secret backend (`keyring`):** opens the configured backend and lists key counts,
+   with remediation if Linux Secret Service is locked, macOS has no backend configured,
+   or Vault/Proton Pass fails.
+3. **Subprocess sandbox (`sandbox`):** runs the OS sandbox availability probe (`bwrap`
+   on Linux, `sandbox-exec`/Seatbelt on macOS).
+4. **Audit log (`audit_log`):** verifies directory permissions (`0700`), symlink safety,
    `audit.log` mode (`0600` if present; reports `OK (not created yet)` on a fresh
-   install), and size relative to the 10 MiB rotation threshold.
-5. **Policy & metadata health:** verifies `policy.lock` directory permissions and counts
-   `UPDATE-PENDING`, `meta-error`, `EXPIRED`, and `REVOKED` entries with exact recovery
-   commands (`opq set`, `opq delete`, `opq prune`).
+   install), and size relative to the 10 MiB rotation threshold and 32 MiB read cap.
+5. **Policy lock (`policy_lock`):** verifies `policy.lock` directory permissions (`0700`)
+   and symlink safety.
+6. **Secret metadata (`secret_metadata`):** counts `UPDATE-PENDING`, `meta-error`,
+   `EXPIRED`, and `REVOKED` entries with exact recovery commands (`opq set`,
+   `opq delete`, `opq prune`).
 
 Pass `--json` for structured output. Exits `1` if any critical check has status `FAIL`;
 `WARN` items exit `0`.
@@ -230,10 +236,11 @@ opq completion <bash|zsh|fish>
 ```
 
 Prints a self-contained completion script for `bash`, `zsh`, or `fish` covering all
-subcommands, flags, enum values (`--sandbox`, `--caller`, `--status`), and dynamic
-secret-name completion for `get`, `info`, `delete`, `revoke`, and `set` via `opq list`
-(never reads secret values). See [Shell completion](../getting-started/installation.md#shell-completion)
-for setup instructions.
+subcommands, flags, enum values (`--backend`, `--sandbox`, `--caller`, `--status`,
+`--action`), and dynamic secret-name completion for `get`, `info`, `delete`, `revoke`,
+`set`, and `audit --secret` via `opq list` (never reads secret values). See
+[Shell completion](../getting-started/installation.md#shell-completion) for setup
+instructions.
 
 ## `opq mcp`
 

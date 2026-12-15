@@ -1,7 +1,8 @@
 # Paths & Configuration
 
-`opq` has little configuration of its own; it relies on the OS keyring and a few
-well-known paths, tuned through a small set of environment variables.
+`opq` has little configuration of its own; it relies on your configured secret backend
+(Linux Secret Service, HashiCorp Vault, or Proton Pass) and a few well-known paths,
+tuned through a small set of environment variables.
 
 ## Filesystem paths
 
@@ -14,7 +15,7 @@ well-known paths, tuned through a small set of environment variables.
 
 With the default `keyring` backend on Linux, secrets are not stored on disk by `opq`; they
 live in the OS Secret Service / libsecret collection `opq`. On macOS, local Keychain
-storage is not supported — use [HashiCorp Vault or Proton Pass](../appendix/backends.md),
+storage is not supported: use [HashiCorp Vault or Proton Pass](../appendix/backends.md),
 which keep secrets in their own systems.
 
 ## Environment variables
@@ -24,7 +25,7 @@ which keep secrets in their own systems.
 | Variable | Effect |
 | --- | --- |
 | `OPQ_I_AM_HUMAN=1` | Required (inline on the command) for `opq get --plaintext` and `opq exec --no-redact`. Part of the human-confirmation gate. |
-| `NO_COLOR` | Disables ANSI color emphasis in TTY output (`opq list`, `opq audit`, `opq doctor`). |
+| `NO_COLOR` | Disables ANSI color emphasis in TTY output (`opq list`, `opq info`, `opq audit`, `opq doctor`); `TERM=dumb` has the same effect. |
 | `XDG_STATE_HOME` | Overrides the base directory for the audit log. |
 | `HOME` | Resolves `~/.local/state` and the home-directory socket masks under SandboxNet. |
 
@@ -32,21 +33,14 @@ All `opq`-specific variables use the `OPQ_*` prefix.
 
 ### Backend selection
 
-`opq` reads the OS keyring by default. `--backend` or `OPQ_BACKEND` chooses another store;
-see [Backends](../appendix/backends.md).
+On Linux, `opq` defaults to the Secret Service `keyring` backend; on macOS, set
+`--backend` or `OPQ_BACKEND` to `vault` or `proton-pass`. See
+[Backends](../appendix/backends.md) for the full configuration reference (Vault ACLs,
+Proton Pass setup, and all backend variables).
 
-| Variable | Effect |
-| --- | --- |
-| `OPQ_BACKEND` | Backend when `--backend` is omitted: `keyring` (Linux default), `vault`, or `proton-pass`. Required on macOS (`vault` or `proton-pass`). |
-| `VAULT_ADDR`, `VAULT_TOKEN`, `VAULT_NAMESPACE` | Vault address, token, and optional namespace (standard Vault vars). |
-| `OPQ_VAULT_MOUNT`, `OPQ_VAULT_PREFIX` | Vault KV v2 mount (default `secret`) and path prefix (default `opq`). |
-| `OPQ_VAULT_ALLOW_INSECURE_HTTP` | Set to `1` to allow a plaintext `http://` `VAULT_ADDR` (default: https is required). |
-| `OPQ_PROTON_VAULT` | Proton Pass vault name to read (required for `proton-pass`). |
-| `OPQ_PROTON_FIELD` | Proton item field to read (default `password`). |
-| `OPQ_PROTON_PASS_CLI` | Path to the `pass-cli` binary (default: found on `PATH`). |
-
-`VAULT_TOKEN` and every `PROTON_PASS_*` variable are scrubbed from `opq exec` child
-environments so a subprocess cannot read them.
+`OPQ_*`, `VAULT_TOKEN`, and every `PROTON_PASS_*` variable are scrubbed from `opq exec`
+child environments so a subprocess cannot read them; see
+[Backends: Credential hygiene](../appendix/backends.md#credential-hygiene).
 
 ### Honored by the keyring layer
 
@@ -74,5 +68,7 @@ selectable at runtime via `--backend`/`OPQ_BACKEND`, but only from a compiled-in
 Build-from-source steps are in
 [Installation](../getting-started/installation.md#build-from-source). The contributor
 workflow (tests, `go vet`, the [`mise`](https://mise.jdx.dev/) task runner, and building
-this book) lives in the repo's `README.md` and the
-[Version History](../appendix/version-history.md#re-verifying) appendix.
+this book) lives in the repo's
+[`README.md`](https://github.com/alexrios/opq/blob/main/README.md) and the
+[Performance and Security Verification](../appendix/performance-security-verification.md)
+appendix.

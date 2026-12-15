@@ -7,9 +7,16 @@ turn secret-injection into arbitrary code execution.
 
 `opq` refuses to inject into any name on a deny-list. The same check
 (`isBlockedEnvName`) runs for the CLI `--env` path and the MCP `run_with_secrets` path.
-A blocked name surfaces as `invalid_input` and is recorded as `denied` / `env_blocked`
-in the audit log. Closing a new loader-honored escape hatch means adding a deny-list
-entry, never bypassing the check at a call site.
+Over MCP, a blocked name returns an input-validation error naming the variable
+(`env var "<name>" is on the injected-env deny-list ...`) and is recorded as `denied` /
+`env_blocked` in the audit log. On the CLI (`opq exec --env`), a blocked name returns
+the same error before any backend call and does not write an audit entry. Closing a new
+loader-honored escape hatch means adding a deny-list entry, never bypassing the check at
+a call site.
+
+This deny-list applies to **injected** variable names (`--env` / MCP `env`). Parent
+environment scrubbing for `opq exec` (`OPQ_*`, `VAULT_TOKEN`, `PROTON_PASS_*`) is
+separate; see [Backends: Credential hygiene](../appendix/backends.md#credential-hygiene).
 
 ## Blocked prefix families
 
@@ -28,12 +35,17 @@ Any name starting with one of these is blocked:
 
 ## Blocked exact names (selected)
 
+`env_policy.go` currently blocks **120** exact variable names across **8** prefix families
+above and the categories below:
+
 | Category | Names |
 | --- | --- |
-| Shell / interpreter startup | `BASH_ENV`, `ENV`, `VIMINIT`, `INPUTRC` |
+| Dynamic linker / libc | `GLIBC_TUNABLES`, `LOCALDOMAIN`, `HOSTALIASES`, `RES_OPTIONS`, `MALLOC_TRACE`, `MALLOC_CONF`, `NLSPATH` |
+| Shell / interpreter startup | `PATH`, `IFS`, `HOME`, `SHELL`, `TERM`, `TMPDIR`, `TZ`, `BASH_ENV`, `ENV`, `PROMPT_COMMAND`, `VIMINIT`, `INPUTRC` |
+| Python / Node.js / Ruby / Perl | `PYTHONPATH`, `PYTHONHOME`, `PYTHONSTARTUP`, `NODE_OPTIONS`, `NODE_PATH`, `RUBYOPT`, `RUBYLIB`, `PERL5OPT`, `PERL5LIB` |
 | Editors and pagers | `EDITOR`, `VISUAL`, `GIT_EDITOR`, `PAGER`, `MANPAGER`, `LESSOPEN` |
 | Askpass programs | `SSH_ASKPASS`, `GIT_ASKPASS` |
-| JVM build tooling | `MAVEN_OPTS`, `GRADLE_OPTS`, `SBT_OPTS`, `GRADLE_USER_HOME` |
+| JVM and build tooling | `JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS`, `JDK_JAVA_OPTIONS`, `JAVA_HOME`, `CLASSPATH`, `MAVEN_OPTS`, `GRADLE_OPTS`, `SBT_OPTS`, `GRADLE_USER_HOME` |
 | Go / Rust / Bun | `GOPROXY`, `GOFLAGS`, `RUSTC_WRAPPER`, `RUSTC`, `BUN_OPTIONS` |
 | OpenSSL / crypto | `OPENSSL_CONF` |
 | Git internals | `GIT_EXEC_PATH`, `GIT_TEMPLATE_DIR`, `GIT_DIR`, `GIT_EXTERNAL_DIFF` |
@@ -45,7 +57,7 @@ Any name starting with one of these is blocked:
 | Compilers and build | `CC`, `CXX`, `CMAKE_TOOLCHAIN_FILE` |
 | Remote shells | `RSYNC_RSH`, `BORG_RSH` |
 | GUI module loaders | `GTK_MODULES`, `QT_PLUGIN_PATH` |
-| Other loaders | `PHPRC`, `PHP_INI_SCAN_DIR`, `HGRCPATH`, `RIPGREP_CONFIG_PATH`, `MALLOC_CONF`, plus Lua / R / Julia / Haskell / OCaml / Tcl / Guile / Nix / Scheme / Clojure / Elixir load-path variables |
+| Other loaders | `PHPRC`, `PHP_INI_SCAN_DIR`, `HGRCPATH`, `RIPGREP_CONFIG_PATH`, plus Lua / R / Julia / Haskell / OCaml / Tcl / Guile / Nix / Scheme / Clojure / Elixir load-path variables |
 
 `PATH` and `TERM` are blocked too: `PATH` is the classic command-resolution hijack, and
 `TERM` is denied so an AI cannot influence terminal-escape handling.

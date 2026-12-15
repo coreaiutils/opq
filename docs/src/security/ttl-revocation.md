@@ -3,10 +3,9 @@
 > Implementation internals. For day-to-day usage start with the
 > [TTL & Revocation tutorial](../tutorials/ttl-and-revocation.md).
 
-The operator-facing behavior is in the
-[TTL & Revocation tutorial](../tutorials/ttl-and-revocation.md). This page covers how it
-works underneath: the single read path, the storage layout, and the invariants that keep
-the AI from using policy state as an oracle. The code is `policy.go`.
+This page covers how TTL and revocation work underneath: the single read path, the
+storage layout, and the invariants that keep the AI from using policy state as an oracle.
+The code is `policy.go`.
 
 ## The single read path: resolveSecret
 
@@ -28,7 +27,9 @@ It is read-only: an expired secret is refused but not deleted, so the plaintext 
 the keyring until `opq prune` or `opq delete`. Only explicit `opq revoke` (and `prune`)
 eagerly wipe. The read path does not write back to the keyring. It holds a shared policy
 lock across metadata and value reads; mutations take the same lock exclusively. Lock waits honor the
-request context. Native OS keyring calls cannot cancel an in-flight prompt; cancellation
+request context. Native Linux keyring calls cannot cancel an in-flight prompt
+(HashiCorp Vault HTTP requests and `pass-cli` subprocesses are context-cancellable and
+bounded by a 15-second timeout); cancellation
 is checked before and after the call, and returned secret bytes are destroyed if the
 request was canceled. Expiry is checked again after waiting and fetching the value.
 
@@ -53,9 +54,12 @@ under the lock and leaves revoked tombstones intact. `policy.lock` lives in
 file descriptors, and contains no credential data. Its home comes from the OS account
 database, so clients with different `HOME` or `XDG_STATE_HOME` still share the same
 lock. Sandbox profiles mask this directory separately from the configurable audit
-location. All processes accessing the same keyring must use this protocol. Older opq
-binaries do not understand pending updates and must not run concurrently with the
-updated binary.
+location. All processes accessing the same store on a host must use this protocol. Older
+opq binaries do not understand pending updates and must not run concurrently with the
+updated binary. Because `policy.lock` is a single-host local `flock(2)` file and
+`backend_vault.go` does not use KV v2 check-and-set (`cas`), it does not coordinate
+concurrent writes across multiple hosts sharing a HashiCorp Vault prefix; serialize
+cross-host mutations externally or treat remote hosts as read-only consumers.
 
 ## parseTTL overflow guard
 
@@ -69,7 +73,10 @@ past expiry.
 them deliberately: `cmd_list.go` surfaces them as status on the parent name (and shows
 `meta-error` on an unreadable item rather than a false "live"); `cmd_prune.go` enumerates
 them to find expired secrets; and the MCP `handleListSecrets` routes through
-`filterVisibleSecretNames` so the AI never sees the `meta/` scheme or a revoked tombstone.
+`filterVisibleSecretNames`, which strips `meta/` keys (hiding `REVOKED` tombstones whose
+value key was wiped and brand-new `UPDATE-PENDING` items without a value key, while
+`EXPIRED` secrets and `UPDATE-PENDING` replacements of existing secrets remain listed
+until pruned or deleted).
 
 ## The not-found collapse
 
@@ -81,12 +88,10 @@ operator audit only.
 
 ## Why use-count limits are not here
 
-Use-count limits were evaluated and declined. They are the only TTL follow-up with unique
-value, but they break the read-only read path: every resolve would need a write-back plus
-a cross-process counter lock, and the cost outweighs the value for v1. Absolute
-`--expires-at` (sugar over `--ttl`) and a resident auto-destruction daemon (a cron `opq
-prune` recipe instead) were likewise declined. The shipped time-based TTL plus `revoke`
-covers the real operator need; compromise of the logged-in keyring session remains total
-compromise regardless.
+Use-count limits were evaluated and declined because they break the read-only read path:
+every resolve would need a write-back plus a cross-process counter update. See
+[Design Decisions: Features evaluated and declined](./design-decisions.md#features-evaluated-and-declined)
+for the full list of declined TTL follow-ups (`--expires-at`, resident expiry daemon, and
+related items).
 
 Locked by `policy_test.go`.

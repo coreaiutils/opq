@@ -1,13 +1,14 @@
 # Introduction
 
-`opq` stores secrets in your OS keyring and runs programs with those secrets injected
+`opq` reads secrets from your configured backend (Linux Secret Service keyring, HashiCorp
+Vault, or Proton Pass) and runs programs with those secrets injected
 as environment variables. The program receives the value; anything it prints is
 scanned, and the secret is replaced with `[REDACTED:VAR]` before the output comes
 back. This protects against accidental disclosure by consuming programs; a hostile
 caller-controlled command can still encode a secret into output.
 
 It pays off without an AI agent, too: secrets stay out of command arguments and shell
-history and live in the OS keyring instead of a `.env` file. The consuming program
+history and live in your configured secret backend instead of a `.env` file. The consuming program
 receives plaintext in its environment, which may be inspectable by privileged or
 same-user processes depending on the operating system. The AI-safety properties
 build on that base.
@@ -23,7 +24,7 @@ it spawns usually needs them. `opq` sits between the two:
 - The agent runs `opq exec --env VAR=secret_name -- ...`, or calls the
   `run_with_secrets` tool over MCP (the Model Context Protocol, the standard way an
   agent calls external tools).
-- `opq` reads the secret from the keyring and passes it to the child process as an
+- `opq` reads the secret from the configured backend and passes it to the child process as an
   environment variable.
 - The child uses it. `opq` scans the child's stdout and stderr and replaces the value
   with `[REDACTED:VAR]`.
@@ -40,7 +41,7 @@ opq mcp                                                  # MCP server over stdio
 <figure class="opq-diagram">
 <svg role="img" aria-labelledby="flow-title flow-desc" viewBox="0 0 720 248" xmlns="http://www.w3.org/2000/svg">
   <title id="flow-title">opq Data and Redaction Flow</title>
-  <desc id="flow-desc">Secret values move from the configured backend into memguard locked memory via resolveSecret, enter the isolated child process environment, and pass through RedactingWriter and cappedWriter before reaching the agent or terminal.</desc>
+  <desc id="flow-desc">Secret values move from the configured backend into locked memory with TTL and revocation checks, enter the isolated child process environment, and pass through the output redactor and stream cap before reaching the agent or terminal.</desc>
   <defs>
     <marker id="flow-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
       <path d="M 0 1 L 10 5 L 0 9 z" class="svg-arrow-head"/>
@@ -55,12 +56,12 @@ opq mcp                                                  # MCP server over stdio
   <rect x="14" y="34" width="204" height="74" rx="8" class="svg-box-note"/>
   <text x="116" y="56" text-anchor="middle" class="svg-title">1. Secret Backend</text>
   <text x="116" y="74" text-anchor="middle" class="svg-sub">Secret Service · Vault · Pass</text>
-  <text x="116" y="91" text-anchor="middle" class="svg-mono">Encrypted store + meta/&lt;name&gt;</text>
+  <text x="116" y="91" text-anchor="middle" class="svg-mono">Encrypted store + policy metadata</text>
   <line x1="218" y1="71" x2="255" y2="71" class="svg-edge" marker-end="url(#flow-arrow)"/>
   <rect x="258" y="34" width="204" height="74" rx="8" class="svg-box-note"/>
-  <text x="360" y="56" text-anchor="middle" class="svg-title">2. memguard</text>
-  <text x="360" y="74" text-anchor="middle" class="svg-sub">resolveSecret() + policy lock</text>
-  <text x="360" y="91" text-anchor="middle" class="svg-mono">Locked RAM · TTL/revoked gate</text>
+  <text x="360" y="56" text-anchor="middle" class="svg-title">2. Policy Gate</text>
+  <text x="360" y="74" text-anchor="middle" class="svg-sub">Locked memory + policy lock</text>
+  <text x="360" y="91" text-anchor="middle" class="svg-mono">TTL &amp; revocation check</text>
   <line x1="462" y1="71" x2="499" y2="71" class="svg-edge" marker-end="url(#flow-arrow)"/>
   <rect x="502" y="34" width="204" height="74" rx="8" class="svg-box-warn"/>
   <text x="604" y="56" text-anchor="middle" class="svg-title">3. Child Env</text>
@@ -70,12 +71,12 @@ opq mcp                                                  # MCP server over stdio
   <rect x="278" y="122" width="164" height="22" rx="11" class="svg-edge-pill"/>
   <text x="360" y="137" text-anchor="middle" class="svg-edge-label">stdout / stderr pipes</text>
   <rect x="14" y="158" width="204" height="74" rx="8" class="svg-box-tip"/>
-  <text x="116" y="180" text-anchor="middle" class="svg-title">4. RedactingWriter</text>
+  <text x="116" y="180" text-anchor="middle" class="svg-title">4. Output Redactor</text>
   <text x="116" y="198" text-anchor="middle" class="svg-sub">Raw · Base64 · Hex → [REDACTED]</text>
   <text x="116" y="215" text-anchor="middle" class="svg-sub">Split-write safe; wipes scratch</text>
   <line x1="218" y1="195" x2="255" y2="195" class="svg-edge" marker-end="url(#flow-arrow)"/>
   <rect x="258" y="158" width="204" height="74" rx="8" class="svg-box-tip"/>
-  <text x="360" y="180" text-anchor="middle" class="svg-title">5. cappedWriter</text>
+  <text x="360" y="180" text-anchor="middle" class="svg-title">5. Output Cap</text>
   <text x="360" y="198" text-anchor="middle" class="svg-sub">256 KiB cap per stream (MCP)</text>
   <text x="360" y="215" text-anchor="middle" class="svg-sub">Short-circuits scan on overflow</text>
   <line x1="462" y1="195" x2="499" y2="195" class="svg-edge" marker-end="url(#flow-arrow)"/>
@@ -84,7 +85,7 @@ opq mcp                                                  # MCP server over stdio
   <text x="604" y="198" text-anchor="middle" class="svg-sub">Redacted output only</text>
   <text x="604" y="215" text-anchor="middle" class="svg-sub">Usage recorded in audit.log</text>
 </svg>
-<figcaption>End-to-end secret data path. Plaintext enters only the child environment and is scrubbed from stdout/stderr before returning to the caller. On CLI runs, output streams directly after <code>RedactingWriter</code> without the 256 KiB MCP cap.</figcaption>
+<figcaption>End-to-end secret data path. Plaintext enters only the child environment and is scrubbed from stdout/stderr before returning to the caller. On CLI runs, output streams directly after the <a href="./security/redactor.html">redactor</a> without the 256 KiB MCP cap; see <a href="./security/ttl-revocation.html">TTL &amp; Revocation Internals</a> for the policy gate.</figcaption>
 </figure>
 
 ## Guarantees
@@ -100,8 +101,9 @@ These controls prevent direct retrieval and accidental output:
 - MCP subprocesses run in an OS-native sandbox with no network route (and, on Linux, a
   private PID namespace) unless network access is explicitly granted. Output and
   non-network channels remain possible; see the [threat model](./security/threat-model.md).
-- Uses are submitted to an audit log that MCP cannot read in full. Audit write
-  failures are reported to the operator; execution currently continues.
+- Secret operations are written to an [audit log](./reference/audit-log.md) that MCP
+  cannot read in full (audit write failures are reported to the operator; execution
+  continues).
 
 The [MCP tutorial](./tutorials/mcp-claude-code.md) includes a session where the agent
 tries each of these in turn and fails.

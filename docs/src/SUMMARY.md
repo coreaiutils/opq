@@ -21,6 +21,7 @@
 - [Audit Log](./reference/audit-log.md)
 - [Environment Deny-List](./reference/env-deny-list.md)
 - [Paths & Configuration](./reference/paths-and-config.md)
+- [Backends](./appendix/backends.md)
 
 # Security Model
 
@@ -35,4 +36,3 @@
 
 - [Performance & Security Verification](./appendix/performance-security-verification.md)
 - [Version & Hardening History](./appendix/version-history.md)
-- [Backends](./appendix/backends.md)

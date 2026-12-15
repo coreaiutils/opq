@@ -1,7 +1,10 @@
 # CLI Basics
 
-The everyday loop: store a secret, use it, check the audit trail, clean up. Every
-command here is safe to run with an unlocked keyring.
+The everyday loop: store a secret, use it, check the audit trail, clean up. This
+walkthrough uses a writable secret backend: Linux Secret Service keyring by default, or
+HashiCorp Vault via `OPQ_BACKEND=vault` (required on macOS for write commands, since
+local macOS Keychain is unsupported and `proton-pass` is read-only). See
+[Backends](../appendix/backends.md).
 
 ## 1. Store a secret
 
@@ -12,9 +15,9 @@ TTY if stdin is a terminal.
 # From stdin (pipe, here-string, or file):
 printf 'sk-live-abc123' | opq set stripe_secret_key
 
-# Interactive hidden prompt (nothing echoes as you type — not even asterisks):
+# Interactive hidden prompt (nothing echoes as you type, not even asterisks):
 opq set stripe_secret_key
-# Enter value for 'stripe_secret_key':
+# Enter value for "stripe_secret_key" (input hidden):
 ```
 
 The interactive prompt strips surrounding whitespace and bracketed-paste markers, so
@@ -36,7 +39,7 @@ Secret names match `[A-Za-z0-9_.-]{1,128}`: no slashes, no spaces.
 opq list
 ```
 
-`list` prints names only, never values, with aligned columns on a terminal and human-friendly
+`list` prints names only, never values, with aligned columns on a terminal and relative
 expiry annotations (respecting `NO_COLOR`):
 
 ```text
@@ -83,11 +86,8 @@ opq exec -e STRIPE_KEY=stripe_secret_key -- \
   sh -c 'printf "user = \"%s:\"\n" "$STRIPE_KEY" | curl -sS -K - https://api.stripe.com/v1/charges'
 ```
 
-> **Keep secrets out of `argv`:** Avoid patterns like
-> `sh -c 'curl -u "$STRIPE_KEY:" ...'` in real workflows. Even though `opq` never puts
-> secrets on its own argv, expanding `$STRIPE_KEY` into a child command's arguments
-> exposes the value in `ps` and `/proc/<pid>/cmdline`. Use native env variables or stdin
-> config (`curl -K -`) instead.
+Avoid expanding `$STRIPE_KEY` into a child command's arguments (such as `curl -u`); see
+the `argv` note in [Quick Start](../getting-started/quick-start.md#using-real-credentials).
 
 Inject several at once:
 
@@ -120,8 +120,8 @@ TIME                  CALLER  ACTION       SECRET             DETAIL
 When piped or passed `--json`, it emits raw JSONL for tooling like `jq`:
 
 ```json
-{"ts":"2026-06-07T12:00:00.000Z","action":"set","secret_name":"stripe_secret_key","caller":"cli","pid":1234}
-{"ts":"2026-06-07T12:00:05.000Z","action":"exec_inject","secret_name":"stripe_secret_key","caller":"cli","pid":1240}
+{"ts":"2026-06-07T12:00:00.000Z","action":"set","secret_name":"stripe_secret_key","caller":"cli","pid":1234,"ppid":1200}
+{"ts":"2026-06-07T12:00:05.000Z","action":"exec_inject","secret_name":"stripe_secret_key","caller":"cli","pid":1240,"ppid":1200}
 ```
 
 Filter before taking the tail with `--caller cli|mcp`, `--action <action>`,
@@ -154,14 +154,10 @@ automated caller cannot use it:
 OPQ_I_AM_HUMAN=1 opq get stripe_secret_key --plaintext
 ```
 
-It refuses unless all three hold:
-
-1. stdout is a real TTY, so `opq get ... | cat` and redirects to a file are blocked,
-2. `OPQ_I_AM_HUMAN=1` is set inline on the command, and
-3. you retype the secret's name on the controlling terminal when prompted.
-
-This is the same gate that protects `exec --no-redact`. See
-[CLI Commands](../reference/cli-commands.md#opq-get).
+`opq` refuses unless stdout is a real TTY, `OPQ_I_AM_HUMAN=1` is set inline, and you
+retype the secret's name on `/dev/tty`. See
+[CLI Commands](../reference/cli-commands.md#opq-get) for the full human-gate rules (also
+enforced on `exec --no-redact`).
 
 ## Next
 

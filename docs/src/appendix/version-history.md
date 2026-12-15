@@ -20,6 +20,9 @@ Vault and Proton Pass backends.
 - **Remote backends:** Adds `--backend vault` (HashiCorp Vault KV v2) and
   `--backend proton-pass` (Proton Pass via `pass-cli`, read-only), selectable via
   `--backend` or `OPQ_BACKEND`.
+- **Toolchain & E2E verification:** Bumps `go.mod` and `mise.toml` to Go `1.27.5`
+  (addressing stdlib advisories `GO-2026-7052`, `GO-2026-7051`, and `GO-2026-7049`) and
+  adds the reproducible `mise run e2e` (`scripts/e2e.py`) verification harness.
 
 ## v1.5.1
 
@@ -279,6 +282,7 @@ After any dependency bump:
 ```sh
 mise run vulncheck     # govulncheck ./...
 mise run check         # vet + test + build
+mise run e2e           # reproducible Vault + MCP + policy-proxy + Proton Pass E2E suite
 ```
 
 The security invariants are locked by unit tests named after the exploit they close (for

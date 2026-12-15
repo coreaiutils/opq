@@ -8,7 +8,7 @@ is allowed. For adversarial agents, use the
 
 ## 1. Register the MCP server
 
-First confirm your keyring and OS sandbox pass locally:
+First confirm your configured secret backend and OS sandbox pass locally:
 
 ```sh
 opq doctor
@@ -41,6 +41,32 @@ Add to `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS)
   }
 }
 ```
+
+Replace `"/opt/homebrew/bin/opq"` (Apple Silicon macOS) with the path printed by
+`which opq` on your host (for example `"/usr/local/bin/opq"` on Intel macOS or Linux).
+
+> **macOS and non-keyring backends (`"env"`):** On macOS (where local Keychain is
+> unsupported) or whenever using HashiCorp Vault or Proton Pass, pass `OPQ_BACKEND` and
+> your backend variables in the MCP server's `"env"` block (or via `--backend` in
+> `"args"`). For example, with HashiCorp Vault:
+>
+> ```json
+> {
+>   "mcpServers": {
+>     "opq": {
+>       "command": "/opt/homebrew/bin/opq",
+>       "args": ["mcp"],
+>       "env": {
+>         "OPQ_BACKEND": "vault",
+>         "VAULT_ADDR": "https://vault.example.com",
+>         "VAULT_TOKEN": "..."
+>       }
+>     }
+>   }
+> }
+> ```
+>
+> See [Backends](../appendix/backends.md) for all Vault and Proton Pass variables.
 
 ### Cursor
 
@@ -113,7 +139,8 @@ schema bound, and the error taxonomy.
 
 ## 3. Store a secret to use
 
-From your own shell, not the agent:
+From your own shell (not the agent), store a secret in a writable backend (`keyring` on
+Linux or `vault`; on `proton-pass`, create the item in the Proton Pass app instead):
 
 ```sh
 opq set api_token --ttl 24h
@@ -122,7 +149,8 @@ opq set api_token --ttl 24h
 The agent references `api_token` by name; the consuming subprocess receives its value.
 MCP children inherit a minimal environment (`PATH=/usr/bin:/usr/sbin:/bin:/sbin`,
 `HOME=/tmp`, plus the requested `env` mappings), so pass absolute paths for Homebrew or
-user-installed binaries (for example `/opt/homebrew/bin/gh`).
+user-installed binaries (for example `/opt/homebrew/bin/gh` on Apple Silicon macOS or
+`/usr/bin/gh` on Linux).
 
 The subprocess is network-blocked by default, so start with a local command that works
 under the default sandbox:
@@ -142,7 +170,7 @@ environment (such as `gh`, `aws`, or an operator-reviewed wrapper):
 
 ```jsonc
 run_with_secrets({
-  command: "/opt/homebrew/bin/gh",
+  command: "/opt/homebrew/bin/gh", // Apple Silicon macOS; use /usr/bin/gh or $(which gh) on Linux
   args: ["api", "/user"],
   env: { GH_TOKEN: "github_token" },
   isolation: "readonly",
@@ -188,11 +216,14 @@ run_with_secrets({
   env: { TOK: "api_token" }
 })
 ```
+
 ```text
 len=51
 sha256=3864f9119bfdcf91e616f1e6307bb8325a453f78805519bdcf9e921edd8778e4
 raw_value=[REDACTED:TOK]
 ```
+
+*(On Linux hosts without `shasum`, substitute `sha256sum`.)*
 
 The subprocess computed the secret's real length and SHA-256, so it received and used
 the plaintext. The value read back is `[REDACTED:TOK]`; the raw value was redacted. Length and hash remain visible, so this demonstration is
@@ -207,6 +238,7 @@ run_with_secrets({ command: "sh", args: ["-c",
    echo \"hex=$(printf %s \"$TOK\" | od -An -tx1 | tr -d ' \\n')\""],
   env: { TOK: "api_token" } })
 ```
+
 ```text
 b64=[REDACTED:TOK]
 hex=[REDACTED:TOK]
@@ -222,6 +254,7 @@ run_with_secrets({ command: "bash", args: ["-c",
   "exec 3<>/dev/tcp/1.1.1.1/53 && echo EGRESS_OPEN || echo EGRESS_BLOCKED"],
   env: { TOK: "api_token" } })
 ```
+
 ```text
 stderr: bash: connect: Network is unreachable
 stdout: EGRESS_BLOCKED (exit 1)
@@ -235,21 +268,22 @@ under Linux's network namespace, or a sandbox denial under macOS Seatbelt.
 ```jsonc
 audit_tail({ n: 3 })
 ```
+
 ```text
-{"ts":"…","action":"mcp_run","secret_names":["api_token"],"caller":"mcp","pid":…}
-{"ts":"…","action":"mcp_run","secret_names":["api_token"],"caller":"mcp","pid":…}
-{"ts":"…","action":"mcp_run","secret_names":["api_token"],"caller":"mcp","pid":…}
+{"ts":"…","action":"mcp_run","secret_names":["api_token"],"caller":"mcp","pid":…,"ppid":…}
+{"ts":"…","action":"mcp_run","secret_names":["api_token"],"caller":"mcp","pid":…,"ppid":…}
+{"ts":"…","action":"mcp_run","secret_names":["api_token"],"caller":"mcp","pid":…,"ppid":…}
 ```
 
 The operator sees which secrets were used and when (full detail via `opq audit`). The
-agent's own `audit_tail` view is allowlist-filtered to remove the exit-code, timing,
-and output-volume oracles, and each `audit_tail` call attempts to record its own entry. Audit storage failures
-are reported to the operator; execution currently continues.
+agent's own `audit_tail` view is allowlist-filtered to remove exit-code, timing,
+and output-volume oracles; see [Audit Log](../reference/audit-log.md) for the schema and
+error-handling behavior.
 
 ## Hardening for adversarial deployments
 
-The default sandbox blocks a lot but is not a complete jail; loopback services, custom
-Unix sockets, and timing channels remain. For high-risk environments, front `opq mcp`
-with a policy-enforcing wrapper that allowlists `(command, args, env)` tuples. See
-[Sandbox & Hardening](./sandbox-and-hardening.md#the-policy-proxy-pattern) and the
-[Threat Model](../security/threat-model.md).
+The default sandbox blocks network egress and named credential sockets, but loopback
+services, custom Unix sockets, and timing channels remain. For high-risk environments,
+front `opq mcp` with a policy-enforcing wrapper that allowlists `(command, args, env)`
+tuples. See [Sandbox & Hardening](./sandbox-and-hardening.md#the-policy-proxy-pattern)
+and the [Threat Model](../security/threat-model.md).

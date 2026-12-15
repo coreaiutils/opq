@@ -27,23 +27,35 @@ sudo install -o root -m 0755 /tmp/opq-policy-proxy /usr/local/libexec/opq-policy
 sudo install -o root -m 0644 examples/policy-proxy/policy.example.json /etc/opq-policy-proxy/policy.json
 ```
 
-Set `opq` in the policy to the absolute path of a trusted patched opq binary. Protect
+Set `opq` in the policy to the absolute path of a trusted opq binary (v1.3.0 or later). Protect
 that binary, every approved program, their parent directories, scripts, libraries,
 and configuration from agent writes. The JSON stores names and fixed arguments,
-never credential values. Provision credentials separately through the operator's
-keyring workflow.
+never credential values. Provision credentials separately through your configured
+secret backend (Linux Secret Service keyring, HashiCorp Vault, or Proton Pass).
 
-Run the proxy as the trusted principal that can use the intended keyring session:
+The proxy launches `<opq> mcp` without a `--backend` flag; backend selection and
+remote-backend credentials are inherited from the proxy process's environment
+(`OPQ_BACKEND`, `VAULT_ADDR`, `VAULT_TOKEN`, `OPQ_VAULT_*`, `OPQ_PROTON_*`). On macOS
+(where local Keychain storage is unsupported and the default `keyring` backend fails
+closed), set `OPQ_BACKEND=vault` or `OPQ_BACKEND=proton-pass` plus the backend
+variables in the proxy's environment. Because the proxy's environment carries backend
+master credentials, isolate the agent under a separate OS principal so it cannot
+inspect the proxy process environment or invoke the backend directly.
+
+Run the proxy as the trusted principal that holds access to the configured secret backend:
 
 ```sh
 /usr/local/libexec/opq-policy-proxy --config /etc/opq-policy-proxy/policy.json
 ```
 
 Register that command as the agent's stdio MCP server. Do not also expose the upstream
-`opq mcp`, unrestricted `opq exec`, or another route to the keyring. An agent with
+`opq mcp`, unrestricted `opq exec`, or another route to the secret backend. An agent with
 unrestricted shell access as the same OS principal can bypass this wrapper. Separate
 the agent's OS permissions and tools from the trusted proxy's authority when that
-threat is in scope. A file permission check alone cannot establish that separation.
+threat is in scope. The `--config` permission check only verifies that the target is a
+regular file not writable by group or others (`mode & 0o022 == 0`); it does not check
+parent-directory ownership or reject symlinks, so protect the full path. A file
+permission check alone cannot establish principal separation.
 
 ## Approve a fixed operation
 
@@ -84,8 +96,14 @@ limits or isolation combinations, naming the specific operation and field in the
 names. Calls with any arguments are rejected by both the closed input schema and a
 runtime check. Two operations can run concurrently; excess calls fail immediately.
 Each operation has its own 1–600 second deadline. Upstream initialization is bounded
-at ten seconds; if upstream startup fails, the proxy emits a sanitized diagnostic hint
-(never raw upstream stderr) so operators can troubleshoot with `opq doctor`. Client EOF,
+at ten seconds; if upstream startup fails (such as a missing or non-executable `opq`
+binary, a failed OS sandbox probe, an invalid `OPQ_BACKEND` value, or a handshake
+timeout), the proxy emits a sanitized diagnostic hint (never raw upstream stderr) so
+operators can troubleshoot with `opq doctor`. Because `opq mcp` opens the secret backend
+lazily on secret-backed tool calls rather than at startup, a misconfigured backend (such
+as `OPQ_BACKEND` unset on macOS) allows startup and `env: {}` operations to succeed while
+secret-backed calls return `{"succeeded": false, "timed_out": false}` (verify backend
+connectivity with `opq doctor` in the proxy's environment). Client EOF,
 connection failure, and SIGTERM cancel active operation
 requests before the server waits for shutdown. The private upstream then receives stdin
 EOF so opq can cancel and reap consuming subprocesses; the SDK has a bounded signal
