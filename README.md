@@ -18,8 +18,8 @@ The agent calls `opq exec` (or the `run_with_secrets` MCP tool); `opq` injects t
 ## Install
 
 ```sh
-brew install coreaiutils/tap/opq               # Homebrew (macOS & Linux)
-go install github.com/coreaiutils/opq@latest   # or via the Go toolchain
+brew install coreaiutils/tap/opq                  # Homebrew (macOS & Linux)
+go install github.com/coreaiutils/opq/v2@latest   # or via the Go toolchain
 ```
 
 Verify your backend, sandbox, audit log, and policy state in one step:

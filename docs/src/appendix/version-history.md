@@ -4,10 +4,11 @@
 review closing confirmed exploits. This appendix records that history so the reasoning
 behind each control is preserved.
 
-## Unreleased
+## v2.0.0 (current)
 
-Removes local macOS Keychain / `vault.enc` / `opq migrate` support and adds HashiCorp
-Vault and Proton Pass backends.
+Released 2026-12-14. Removes local macOS Keychain / `vault.enc` / `opq migrate` support,
+adds HashiCorp Vault and Proton Pass backends, and moves the canonical module and tap to
+`coreaiutils` under Go module path `github.com/coreaiutils/opq/v2`.
 
 ### Changes
 
@@ -23,9 +24,11 @@ Vault and Proton Pass backends.
 - **Toolchain & E2E verification:** Bumps `go.mod` and `mise.toml` to Go `1.27.5`
   (addressing stdlib advisories `GO-2026-7052`, `GO-2026-7051`, and `GO-2026-7049`) and
   adds the reproducible `mise run e2e` (`scripts/e2e.py`) verification harness.
-- **Repository & tap organization move:** Moves the canonical Go module, repository, and
-  documentation site to `github.com/coreaiutils/opq` (`coreaiutils.github.io/opq`), and
-  moves the Homebrew tap to `coreaiutils/homebrew-tap` (`brew install coreaiutils/tap/opq`).
+- **Repository, module `/v2`, & tap organization move:** Moves the canonical repository
+  and documentation site to `github.com/coreaiutils/opq` (`coreaiutils.github.io/opq`),
+  updates the Go module path to `github.com/coreaiutils/opq/v2`
+  (`go install github.com/coreaiutils/opq/v2@latest`), and moves the Homebrew tap to
+  `coreaiutils/homebrew-tap` (`brew install coreaiutils/tap/opq`).
 
 ## v1.5.1
 

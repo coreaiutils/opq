@@ -1,4 +1,4 @@
-module github.com/coreaiutils/opq
+module github.com/coreaiutils/opq/v2
 
 go 1.25.0
 

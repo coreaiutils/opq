@@ -13,11 +13,11 @@ Silicon or Intel) and Linux. No Go toolchain required.
 ## Install with `go install`
 
 ```sh
-go install github.com/coreaiutils/opq@latest
+go install github.com/coreaiutils/opq/v2@latest
 ```
 
-The installed binary is named `opq` (Go names the binary after the last element of the
-module path). Put your `$GOBIN` (or `$GOPATH/bin`) on `$PATH`.
+The installed binary is named `opq` (Go strips the `/v2` major-version suffix and names the
+binary after the module). Put your `$GOBIN` (or `$GOPATH/bin`) on `$PATH`.
 
 ## Build from source
 
@@ -115,7 +115,7 @@ mainly for headless servers, containers, WSL, locked-down hosts, and macOS backe
 | A remote secret backend (`vault` or `proton-pass`) | Local macOS Keychain storage is not supported. | Set `OPQ_BACKEND=vault` (HashiCorp Vault KV v2) or `OPQ_BACKEND=proton-pass` (Proton Pass, read-only), or pass `--backend` on each command. See [Backends](../appendix/backends.md). |
 | `sandbox-exec` | The MCP subprocess sandbox and `opq exec --sandbox`. | Ships with macOS at `/usr/bin/sandbox-exec`; no install needed. |
 
-`opq` on macOS is pure Go: Homebrew installs and `go install github.com/coreaiutils/opq@latest`
+`opq` on macOS is pure Go: Homebrew installs and `go install github.com/coreaiutils/opq/v2@latest`
 work without CGO or Xcode Command Line Tools. Local macOS Keychain storage was removed
 because macOS Keychain's per-binary ACL prompt UX cannot be avoided reliably across upgrades
 and agent invocations; configure `--backend vault` or `--backend proton-pass` instead (see
