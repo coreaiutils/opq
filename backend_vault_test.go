@@ -17,6 +17,7 @@ import (
 // list + destroy) and the non-recursive LIST that returns subdir markers.
 type fakeVault struct {
 	store      map[string][]byte // opq key (may contain "/") -> raw value bytes
+	versions   map[string]int    // opq key -> KV v2 version counter
 	requests   []string          // "METHOD path" log for assertions
 	gotToken   string
 	gotNS      string
@@ -28,7 +29,10 @@ const fakePrefix = "opq"
 
 func newFakeVaultBackend(t *testing.T) (*hcvaultBackend, *fakeVault) {
 	t.Helper()
-	fv := &fakeVault{store: map[string][]byte{}}
+	fv := &fakeVault{
+		store:    map[string][]byte{},
+		versions: map[string]int{},
+	}
 	dataPre := "/v1/" + fakeMount + "/data/" + fakePrefix
 	metaPre := "/v1/" + fakeMount + "/metadata/" + fakePrefix
 
@@ -100,7 +104,8 @@ func (fv *fakeVault) serveData(w http.ResponseWriter, r *http.Request, key strin
 			return
 		}
 		fv.store[key] = dec
-		writeJSON(w, map[string]any{"data": map[string]any{"version": 1}})
+		fv.versions[key]++
+		writeJSON(w, map[string]any{"data": map[string]any{"version": fv.versions[key]}})
 	default:
 		http.Error(w, "method", http.StatusMethodNotAllowed)
 	}
@@ -113,9 +118,10 @@ func (fv *fakeVault) serveMeta(w http.ResponseWriter, r *http.Request, key strin
 			http.Error(w, `{"errors":[]}`, http.StatusNotFound)
 			return
 		}
-		writeJSON(w, map[string]any{"data": map[string]any{"current_version": 1}})
+		writeJSON(w, map[string]any{"data": map[string]any{"current_version": fv.versions[key]}})
 	case http.MethodDelete: // destroy all versions (idempotent in real Vault)
 		delete(fv.store, key)
+		delete(fv.versions, key)
 		w.WriteHeader(http.StatusNoContent)
 	default:
 		http.Error(w, "method", http.StatusMethodNotAllowed)
@@ -208,7 +214,7 @@ func TestOpenVaultBackend_DisablesRedirects(t *testing.T) {
 	if err != nil {
 		t.Fatalf("openVaultBackend: %v", err)
 	}
-	vb := b.(*vaultBackend)
+	vb := b.(*hcvaultBackend)
 	if vb.hc.CheckRedirect == nil {
 		t.Fatal("vault client must disable redirect-following so X-Vault-Token is never forwarded on a 3xx")
 	}
@@ -224,7 +230,7 @@ func TestVaultBackend_GetMalformedValue(t *testing.T) {
 		writeJSON(w, map[string]any{"data": map[string]any{"data": map[string]any{vaultValueField: "!!not-base64!!"}}})
 	}))
 	defer srv.Close()
-	b := &vaultBackend{addr: srv.URL, token: "t", mount: "secret", prefix: "opq", hc: srv.Client()}
+	b := &hcvaultBackend{addr: srv.URL, token: "t", mount: "secret", prefix: "opq", hc: srv.Client()}
 	if _, err := b.Get(context.Background(), "x"); err == nil || errors.Is(err, ErrSecretNotFound) {
 		t.Fatalf("malformed value should error (not leak, not not-found), got %v", err)
 	}
@@ -393,4 +399,84 @@ func TestVaultBackend_SetStatusError(t *testing.T) {
 	buf, _ := NewBufferFromBytes([]byte("v"))
 	defer buf.Destroy()
 	assertVaultErrStatusOnly(t, b.Set(context.Background(), "tok", buf), "500")
+}
+
+// TestVaultBackend_SetRejectsKVv1 verifies that Set fails closed against a KV v1
+// mount (which treats /data/... as a literal key path and returns HTTP 204 with
+// an empty body) as well as any 200 response lacking KV v2 data.version metadata.
+func TestVaultBackend_SetRejectsKVv1(t *testing.T) {
+	cases := []struct {
+		name       string
+		status     int
+		body       string
+		wantSubstr string
+	}{
+		{
+			name:       "kv1_204_no_content",
+			status:     http.StatusNoContent,
+			body:       "",
+			wantSubstr: "204",
+		},
+		{
+			name:       "200_missing_version",
+			status:     http.StatusOK,
+			body:       `{"data":{}}`,
+			wantSubstr: "KV v2",
+		},
+		{
+			name:       "200_zero_version",
+			status:     http.StatusOK,
+			body:       `{"data":{"version":0}}`,
+			wantSubstr: "KV v2",
+		},
+		{
+			name:       "200_invalid_json",
+			status:     http.StatusOK,
+			body:       `not-json-boom`,
+			wantSubstr: "KV v2",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				if tc.body != "" {
+					_, _ = w.Write([]byte(tc.body))
+				}
+			}))
+			defer srv.Close()
+
+			b := &hcvaultBackend{
+				addr:   srv.URL,
+				token:  "test-token",
+				mount:  "kv1",
+				prefix: "opq",
+				hc:     srv.Client(),
+			}
+			buf, err := NewBufferFromBytes([]byte("secret-val"))
+			if err != nil {
+				t.Fatalf("NewBufferFromBytes: %v", err)
+			}
+			defer buf.Destroy()
+
+			err = b.Set(context.Background(), "k1", buf)
+			if err == nil {
+				t.Fatalf("Set(%s): want error, got nil", tc.name)
+			}
+			msg := err.Error()
+			if !strings.Contains(msg, "KV v2") {
+				t.Fatalf("Set(%s): error should mention KV v2: %q", tc.name, msg)
+			}
+			if !strings.Contains(msg, tc.wantSubstr) {
+				t.Fatalf("Set(%s): error should contain %q: %q", tc.name, tc.wantSubstr, msg)
+			}
+			if strings.Contains(msg, "test-token") || strings.Contains(msg, "boom") || strings.Contains(msg, "secret-val") {
+				t.Fatalf("Set(%s): error leaked sensitive data: %q", tc.name, msg)
+			}
+			if sanitizeBackendErr(err) != "backend_error" {
+				t.Fatalf("sanitizeBackendErr: got %q", sanitizeBackendErr(err))
+			}
+		})
+	}
 }

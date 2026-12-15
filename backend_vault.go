@@ -25,7 +25,9 @@ import (
 // with no special-casing.
 //
 // The mount MUST be a KV v2 mount: the /data/ + /metadata/ path scheme and the
-// nested data.data envelope are v2-specific. A KV v1 mount would 404.
+// nested data.data envelope are v2-specific. A KV v1 mount accepts POST
+// /v1/<mount>/data/... as a literal key path and returns HTTP 204 with an empty
+// body, so Set explicitly requires HTTP 200 with KV v2 data.version metadata.
 type hcvaultBackend struct {
 	addr      string // VAULT_ADDR, trailing slash trimmed
 	token     string // VAULT_TOKEN
@@ -177,6 +179,12 @@ type vaultReadResp struct {
 	} `json:"data"`
 }
 
+type vaultWriteResp struct {
+	Data struct {
+		Version int `json:"version"`
+	} `json:"data"`
+}
+
 type vaultListResp struct {
 	Data struct {
 		Keys []string `json:"keys"`
@@ -235,12 +243,23 @@ func (b *hcvaultBackend) Set(ctx context.Context, name string, value *Buffer) er
 	body = append(body, `"}}`...)
 	defer memguard.WipeBytes(body)
 
-	status, _, err := b.do(ctx, http.MethodPost, b.dataURL(name), body)
+	status, respBody, err := b.do(ctx, http.MethodPost, b.dataURL(name), body)
 	if err != nil {
 		return err
 	}
+	defer memguard.WipeBytes(respBody)
 	if status/100 != 2 {
 		return fmt.Errorf("vault set: status %d", status)
+	}
+	// KV v2 POST /v1/<mount>/data/... always returns HTTP 200 with JSON
+	// data.version metadata. A KV v1 mount treats data/... as a literal key
+	// path and returns HTTP 204 with an empty body; reject it explicitly.
+	if status != http.StatusOK {
+		return fmt.Errorf("vault set: unexpected status %d (mount %q must be KV v2)", status, b.mount)
+	}
+	var r vaultWriteResp
+	if err := json.Unmarshal(respBody, &r); err != nil || r.Data.Version <= 0 {
+		return fmt.Errorf("vault set: response missing KV v2 version metadata (mount %q must be KV v2)", b.mount)
 	}
 	return nil
 }

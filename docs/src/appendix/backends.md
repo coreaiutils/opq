@@ -40,7 +40,7 @@ and optional `VAULT_NAMESPACE`, plus `OPQ_VAULT_MOUNT` (default `secret`) and
 `OPQ_VAULT_PREFIX` (default `opq`). Each secret lives at `<mount>/<prefix>/<name>` with the
 value base64'd under a single `value` field, so binary values round-trip. `revoke`, `prune`,
 and `delete` destroy **all** versions (`DELETE …/metadata/…`), not a recoverable soft delete.
-The mount must be KV v2; v1 is unsupported. `VAULT_ADDR` must be `https://` (over plaintext
+The mount must be KV v2; v1 is unsupported (`set` verifies the KV v2 HTTP 200 `data.version` response and rejects KV v1's HTTP 204 response). `VAULT_ADDR` must be `https://` (over plaintext
 the token and values would cross the network in the clear); set
 `OPQ_VAULT_ALLOW_INSECURE_HTTP=1` to permit an `http://` endpoint such as a localhost dev
 server. The opq token's policy needs `read`, `create`, `update` on `<mount>/data/<prefix>/*`

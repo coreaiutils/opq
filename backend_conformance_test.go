@@ -67,7 +67,7 @@ func backendContractTest(t *testing.T, b Backend, writable bool) {
 }
 
 func TestBackendContract_Mem(t *testing.T) {
-	backendContractTest(t, newMemBackend(), true)
+	backendContractTest(t, newMemBackend(t), true)
 }
 
 func TestBackendContract_Vault(t *testing.T) {
