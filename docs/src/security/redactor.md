@@ -18,7 +18,9 @@ A subprocess can print a secret one byte at a time, or split it across two `Writ
 calls. `RedactingWriter` holds back any output tail that could be the start of a
 registered form, so a value that straddles a write boundary is still matched. The tail
 is held even when a shorter form already matches there, because the longer one may
-complete in the next write.
+complete in the next write. `RedactingWriter` remembers how far each candidate matched
+and resumes from there, so printing a large secret in many small writes costs time
+proportional to its size.
 
 Encoded forms also continue across line breaks (see [Encoded forms](#encoded-forms)), so
 the last characters of almost any line could be the start of one. Holding them would
@@ -102,7 +104,9 @@ compromised parent or child process as outside the redactor's protection.
 ## Performance
 
 `BenchmarkRedactingWriter` measures ordinary output and adversarial shared prefixes
-with 1, 8, and 32 secrets; `BenchmarkRedactingWriterSplitWrites` uses 31-byte writes.
+with 1, 8, and 32 secrets; `BenchmarkRedactingWriterSplitWrites` uses 31-byte writes;
+`BenchmarkRedactingWriterLargeSecret` prints values of up to 64 KiB in 64-byte writes,
+where throughput must not fall as the value grows.
 Candidate indexing avoids checking every form at every byte;
 scratch reuse avoids per-write allocation in steady state. Preserve overlap and
 streaming guarantees when changing either optimization.

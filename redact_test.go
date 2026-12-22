@@ -619,6 +619,15 @@ func wrapText(s, eol string, width int) string {
 	return b.String()
 }
 
+// sequenceText returns n characters without long repetitions.
+func sequenceText(n int) string {
+	var b strings.Builder
+	for i := 0; b.Len() < n; i++ {
+		fmt.Fprintf(&b, "%05d-", i*7919%100000)
+	}
+	return b.String()[:n]
+}
+
 func TestRedact_WrappedEncodedSecret(t *testing.T) {
 	secret := "fake-" + strings.Repeat("0a1B~?>", 12)
 	encoders := map[string]func([]byte) string{
@@ -684,11 +693,8 @@ func TestRedact_CompleteLineIsNotHeld(t *testing.T) {
 // Line breaks inside a complete match must not count as matched characters:
 // they would make a longer secret that shares the prefix look already covered.
 func TestRedact_WrappedSecretExtendsAnother(t *testing.T) {
-	var seq strings.Builder
-	for i := range 80 {
-		fmt.Fprintf(&seq, "%04d-", i*7919%10000)
-	}
-	short, long := seq.String()[:300], seq.String()
+	long := sequenceText(400)
+	short := long[:300]
 	encoded := base64.StdEncoding.EncodeToString([]byte(long))
 	tail := encoded[len(short)/3*4:]
 	input := wrapText(encoded, "\r\n", 20)
@@ -708,6 +714,15 @@ func TestRedact_WrappedSecretExtendsAnother(t *testing.T) {
 				t.Fatalf("cut=%d leaked: %q", cut, buf.String())
 			}
 		}
+	}
+}
+
+// Restarting the comparison on every write would take minutes here.
+func TestRedact_LargeSecretByteByByte(t *testing.T) {
+	value := sequenceText(maxSecretSize)
+	wrapped := wrapText(base64.StdEncoding.EncodeToString([]byte(value)), "\n", 76)
+	if got := redactChunked(t, value, wrapped, 1); got != "[REDACTED:K]\n" {
+		t.Errorf("got %d bytes starting with %.80q", len(got), got)
 	}
 }
 
@@ -783,9 +798,9 @@ func TestRedact_ScratchWipedAfterWriteAndFlush(t *testing.T) {
 	rw := NewRedactingWriter(io.Discard, []NamedSecret{{Name: "K", Value: []byte("fake-secret")}})
 	defer rw.Destroy()
 	rw.Write([]byte("ordinary fake-sec"))
-	for _, b := range rw.work {
+	for _, b := range rw.holdover[len(rw.holdover):cap(rw.holdover)] {
 		if b != 0 {
-			t.Fatal("consumed work retains plaintext")
+			t.Fatal("consumed input retains plaintext")
 		}
 	}
 	for _, b := range rw.out[:cap(rw.out)] {
@@ -887,6 +902,31 @@ func BenchmarkRedactingWriter(b *testing.B) {
 				b.ResetTimer()
 				for range b.N {
 					rw.Write(workload.input)
+				}
+			})
+		}
+	}
+}
+
+// BenchmarkRedactingWriterLargeSecret prints the largest storable value in small
+// writes, which keeps one long partial match pending. Time per byte must not
+// depend on the size.
+func BenchmarkRedactingWriterLargeSecret(b *testing.B) {
+	for _, size := range []int{4 << 10, 16 << 10, maxSecretSize} {
+		value := sequenceText(size)
+		for _, form := range []struct{ name, text string }{
+			{"raw", value},
+			{"wrapped", wrapText(base64.StdEncoding.EncodeToString([]byte(value)), "\n", 76)},
+		} {
+			b.Run(fmt.Sprintf("%s/%dKiB", form.name, size>>10), func(b *testing.B) {
+				rw := NewRedactingWriter(io.Discard, []NamedSecret{{Name: "K", Value: []byte(value)}})
+				defer rw.Destroy()
+				b.SetBytes(int64(len(form.text)))
+				for b.Loop() {
+					for start := 0; start < len(form.text); start += 64 {
+						rw.Write([]byte(form.text[start:min(start+64, len(form.text))]))
+					}
+					rw.Flush()
 				}
 			})
 		}

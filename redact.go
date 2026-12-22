@@ -25,7 +25,8 @@ type RedactingWriter struct {
 	secrets     []redactSecret
 	holdover    []byte
 	released    int // leading holdover bytes already sent downstream
-	work        []byte
+	held        heldMatch
+	forms       []pendingForm // scratch for scan
 	out         []byte
 	candidates  [256][]redactSecret
 	patternRefs *atomic.Int32
@@ -53,42 +54,66 @@ type redactSecret struct {
 	wrapped bool
 }
 
-// match compares s with the start of b. A complete match returns the number of
-// bytes of b it spans. Otherwise partial is how many bytes of s.value matched
-// before b ended, or 0 if b diverges.
-func (s *redactSecret) match(b []byte) (span, partial int) {
-	if !s.wrapped {
-		if bytes.HasPrefix(b, s.value) {
-			return len(s.value), 0
+// pendingForm is a form that matched the output so far and may still complete.
+type pendingForm struct {
+	secret  *redactSecret
+	matched int // bytes of secret.value matched
+	pos     int // bytes of output they span, line breaks included
+}
+
+// advance continues the comparison with b, which starts where the form starts. It
+// reports false if b diverges. The form is complete once matched reaches its length.
+func (f *pendingForm) advance(b []byte) bool {
+	value := f.secret.value
+	if !f.secret.wrapped {
+		n := min(len(b)-f.pos, len(value)-f.matched)
+		if !bytes.Equal(b[f.pos:f.pos+n], value[f.matched:f.matched+n]) {
+			return false
 		}
-		if bytes.HasPrefix(s.value, b) {
-			return 0, len(b)
-		}
-		return 0, 0
+		f.matched += n
+		f.pos += n
+		return true
 	}
-	pos := 0
-	for matched, c := range s.value {
+	for f.matched < len(value) {
+		next := f.pos
 		// Skip one line break only, so blank output cannot grow the holdover.
-		if matched > 0 {
-			if pos < len(b) && b[pos] == '\r' {
-				pos++
-				if pos < len(b) && b[pos] != '\n' {
-					return 0, 0
+		if f.matched > 0 {
+			if next < len(b) && b[next] == '\r' {
+				next++
+				if next < len(b) && b[next] != '\n' {
+					return false
 				}
 			}
-			if pos < len(b) && b[pos] == '\n' {
-				pos++
+			if next < len(b) && b[next] == '\n' {
+				next++
 			}
 		}
-		if pos == len(b) {
-			return 0, matched
+		if next == len(b) {
+			return true
 		}
-		if b[pos] != c {
-			return 0, 0
+		if b[next] != value[f.matched] {
+			return false
 		}
-		pos++
+		f.matched++
+		f.pos = next + 1
 	}
-	return pos, 0
+	return true
+}
+
+// formMatch is the longest complete form at one position.
+type formMatch struct {
+	name  string
+	span  int // bytes of output, line breaks included
+	chars int // bytes of the form, line breaks excluded
+}
+
+// heldMatch lets the next Write resume the comparisons that made scan stop.
+// Repeating them from the start would make many small writes of a large secret
+// quadratic in its size.
+type heldMatch struct {
+	at    int // offset in holdover; meaningful only if forms is not empty
+	best  formMatch
+	forms []pendingForm
 }
 
 // hasTruncationShortCircuit reports whether the downstream Truncated()
@@ -264,23 +289,21 @@ func (r *RedactingWriter) Write(p []byte) (int, error) {
 			}
 			r.holdover = nil
 			r.released = 0
+			r.held.forms = nil
 		}
 	}
 	if r.passThrough {
 		return r.w.Write(p)
 	}
 
-	// Reuse input/output scratch, wiping the previous backing storage before
-	// growing it and the consumed input immediately after scanning.
-	r.work = resizeRedactionScratch(r.work, len(r.holdover)+len(p))
-	copied := copy(r.work, r.holdover)
-	copy(r.work[copied:], p)
-	memguard.WipeBytes(r.holdover[:cap(r.holdover)])
-	out, hold := r.scan(r.work, false)
-	r.holdover = hold
-	memguard.WipeBytes(r.work)
-	r.out = out
-	defer memguard.WipeBytes(r.out[:cap(r.out)])
+	r.holdover = appendRedactionOutput(r.holdover, p)
+	out, keepFrom := r.scan(r.holdover, false)
+	if keepFrom > 0 {
+		kept := copy(r.holdover, r.holdover[keepFrom:])
+		memguard.WipeBytes(r.holdover[kept:])
+		r.holdover = r.holdover[:kept]
+	}
+	defer memguard.WipeBytes(out)
 	if len(out) > 0 {
 		if _, err := r.w.Write(out); err != nil {
 			// Return len(p): all of p was consumed (some into holdover, some
@@ -302,11 +325,10 @@ func (r *RedactingWriter) Flush() error {
 		return nil
 	}
 	out, _ := r.scan(r.holdover, true)
-	memguard.WipeBytes(r.holdover[:cap(r.holdover)])
+	memguard.WipeBytes(r.holdover)
 	r.holdover = r.holdover[:0]
 	r.released = 0
-	r.out = out
-	defer memguard.WipeBytes(r.out[:cap(r.out)])
+	defer memguard.WipeBytes(out)
 	if len(out) == 0 {
 		return nil
 	}
@@ -328,11 +350,13 @@ func (r *RedactingWriter) Destroy() {
 	r.patternRefs = nil
 	r.secrets = nil
 	r.candidates = [256][]redactSecret{}
-	for _, scratch := range [][]byte{r.holdover, r.work, r.out} {
+	for _, scratch := range [][]byte{r.holdover, r.out} {
 		memguard.WipeBytes(scratch[:cap(scratch)])
 	}
-	r.holdover, r.work, r.out = nil, nil, nil
+	r.holdover, r.out = nil, nil
 	r.released = 0
+	r.held = heldMatch{}
+	r.forms = nil
 }
 
 // scan walks work byte-by-byte, emitting [REDACTED:NAME] for the longest secret
@@ -349,52 +373,78 @@ func (r *RedactingWriter) Destroy() {
 // Two cursors make overlapping secrets work: i tests every position as a
 // potential start; emitUpTo tracks how far coverage extends so inner bytes are
 // suppressed rather than re-emitted.
-func (r *RedactingWriter) scan(work []byte, finalize bool) (out, holdover []byte) {
-	out = resizeRedactionScratch(r.out, len(work))[:0]
+//
+// It returns the output, valid until the next scan, and the offset in work from
+// which the caller must keep the bytes for the next Write.
+func (r *RedactingWriter) scan(work []byte, finalize bool) (out []byte, keepFrom int) {
+	out = r.out[:0]
 	emitUpTo := r.released // bytes [0, emitUpTo) are already emitted or covered by a token
 	coveredBy := ""
-	keepFrom, done := len(work), len(work) // tail to keep, and how much of work is emitted
+	keepFrom = len(work)
+	resume := len(r.held.forms) > 0
+	forms := r.forms
 	for i, c := range work {
 		// Find the longest exact match at position i, and the longest form that
 		// may still complete there.
 		rest := work[i:]
-		bestLen := 0 // bytes of work, line breaks included
-		bestName := ""
-		bestChars, pendingChars := 0, 0 // bytes of the form, line breaks excluded
-		pendingLine := true             // every pending form crosses a line break
-		candidates := r.candidates[c]
-		for j := range candidates {
-			s := &candidates[j]
-			// Most candidates diverge at the second byte; skip the full comparison.
-			if len(rest) > 1 && len(s.value) > 1 && rest[1] != s.value[1] && rest[1] != '\n' && rest[1] != '\r' {
+		var best formMatch
+		if resume && i == r.held.at {
+			best = r.held.best
+			forms, r.held.forms = r.held.forms, forms
+		} else {
+			forms = forms[:0]
+			candidates := r.candidates[c]
+			for j := range candidates {
+				s := &candidates[j]
+				// Most candidates diverge at the second byte; skip the full comparison.
+				if len(rest) > 1 && len(s.value) > 1 && rest[1] != s.value[1] && rest[1] != '\n' && rest[1] != '\r' {
+					continue
+				}
+				forms = append(forms, pendingForm{secret: s})
+			}
+			if len(forms) == 0 {
+				if i >= emitUpTo {
+					out = appendRedactionOutput(out, work[i:i+1])
+				}
 				continue
 			}
-			span, partial := s.match(rest)
-			if span > bestLen {
-				bestLen = span
-				bestName = s.name
-				bestChars = len(s.value)
-			}
-			if partial > 0 {
-				pendingChars = max(pendingChars, partial)
-				pendingLine = pendingLine && len(rest) > partial
+		}
+		pending := forms[:0]
+		pendingChars := 0
+		pendingLine := true // every pending form allows releasing a line
+		for _, f := range forms {
+			switch {
+			case !f.advance(rest):
+			case f.matched < len(f.secret.value):
+				pending = append(pending, f)
+				pendingChars = max(pendingChars, f.matched)
+				if f.matched < fragmentMinLen {
+					pendingLine = pendingLine && len(rest) > f.matched // crosses a line break
+				} else {
+					pendingLine = pendingLine && len(rest) > f.pos // stops at a line end
+				}
+			case f.pos > best.span:
+				best = formMatch{name: f.secret.name, span: f.pos, chars: f.matched}
 			}
 		}
 		if !finalize && pendingChars > 0 {
 			keepFrom = min(keepFrom, i)
-			if !pendingLine || pendingChars >= max(fragmentMinLen, bestChars+1) {
-				done = max(emitUpTo, i)
-				break
+			if !pendingLine || pendingChars >= max(fragmentMinLen, best.chars+1) {
+				r.forms = r.held.forms
+				r.held = heldMatch{at: i - keepFrom, best: best, forms: pending}
+				r.released = max(emitUpTo, i) - keepFrom
+				r.out = out
+				return out, keepFrom
 			}
 		}
 		// A match inside released bytes was already handled when they were sent.
-		if end := i + bestLen; bestLen > 0 && (end > emitUpTo || (i >= r.released && bestName != coveredBy)) {
+		if end := i + best.span; best.span > 0 && (end > emitUpTo || (i >= r.released && best.name != coveredBy)) {
 			out = appendRedactionOutput(out, []byte("[REDACTED:"))
-			out = appendRedactionOutput(out, []byte(bestName))
+			out = appendRedactionOutput(out, []byte(best.name))
 			out = appendRedactionOutput(out, []byte{']'})
 			if end > emitUpTo {
 				emitUpTo = end
-				coveredBy = bestName
+				coveredBy = best.name
 			}
 			continue
 		}
@@ -402,24 +452,14 @@ func (r *RedactingWriter) scan(work []byte, finalize bool) (out, holdover []byte
 			out = appendRedactionOutput(out, work[i:i+1])
 		}
 	}
-	if finalize {
-		return out, nil
-	}
-	holdover = resizeRedactionScratch(r.holdover, len(work)-keepFrom)
-	copy(holdover, work[keepFrom:])
-	r.released = done - keepFrom
-	return out, holdover
+	r.forms = forms
+	r.held.forms = r.held.forms[:0]
+	r.released = len(work) - keepFrom
+	r.out = out
+	return out, keepFrom
 }
 
-// resizeRedactionScratch never abandons a backing array containing plaintext.
-func resizeRedactionScratch(buf []byte, size int) []byte {
-	if cap(buf) < size {
-		memguard.WipeBytes(buf[:cap(buf)])
-		return make([]byte, size)
-	}
-	return buf[:size]
-}
-
+// appendRedactionOutput never abandons a backing array containing plaintext.
 func appendRedactionOutput(buf, value []byte) []byte {
 	if len(value) > cap(buf)-len(buf) {
 		next := make([]byte, len(buf), max(2*cap(buf), len(buf)+len(value)))
