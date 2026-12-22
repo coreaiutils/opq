@@ -383,12 +383,15 @@ func run(ctx context.Context, path string) error {
 	cmd.WaitDelay = time.Second
 	client := mcp.NewClient(&mcp.Implementation{Name: "opq-policy-proxy", Version: "1"}, nil)
 	initCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	upstream, err := client.Connect(initCtx, &mcp.CommandTransport{Command: cmd, TerminateDuration: time.Second}, nil)
+	transport := &recordingTransport{Transport: &mcp.CommandTransport{Command: cmd, TerminateDuration: time.Second}}
+	upstream, err := client.Connect(initCtx, transport, nil)
 	cancel()
 	if err != nil {
-		if cmd.Process != nil && cmd.ProcessState == nil {
-			_ = cmd.Process.Kill()
-			_ = cmd.Wait()
+		// Connect can fail without closing the connection. Only the SDK may call
+		// cmd.Wait: a second concurrent Wait can block forever on the stderr
+		// copier. Connection.Close is idempotent and returns after the reap.
+		if transport.conn != nil {
+			_ = transport.conn.Close()
 		}
 		return classifyStartupError(err, startupStderr.String())
 	}
@@ -398,6 +401,19 @@ func run(ctx context.Context, path string) error {
 		return errors.New("proxy session failed")
 	}
 	return nil
+}
+
+// recordingTransport keeps the connection reachable when Client.Connect fails
+// after the transport has already started the upstream process.
+type recordingTransport struct {
+	mcp.Transport
+	conn mcp.Connection
+}
+
+func (t *recordingTransport) Connect(ctx context.Context) (mcp.Connection, error) {
+	conn, err := t.Transport.Connect(ctx)
+	t.conn = conn
+	return conn, err
 }
 
 // SDK request contexts outlive the server's Run context. Cancel the lifetime

@@ -241,8 +241,10 @@ func TestProxyStdioFailedInitializationReapsUpstream(t *testing.T) {
 	}
 	pid := upstreamPID(t, dir)
 	assertProcessGone(t, pid)
-	if strings.Contains(stderr.String(), "synthetic-private") || !strings.Contains(stderr.String(), "cannot connect to opq") {
-		t.Fatal("initialization error was not sanitized")
+	// Exact match also rejects race reports from the re-executed proxy, which
+	// would otherwise go unnoticed because it is expected to fail.
+	if want := "cannot connect to opq: upstream MCP handshake failed (run 'opq doctor' to diagnose)\n"; stderr.String() != want {
+		t.Fatalf("proxy stderr = %q, want %q", stderr.String(), want)
 	}
 	t.Logf("proxy_pid=%d reaped=true upstream_pid=%d absent=true initialization_error=sanitized", cmd.Process.Pid, pid)
 }
