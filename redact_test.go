@@ -7,9 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // flakyWriter fails the first Write call, then forwards subsequent writes
@@ -229,6 +232,15 @@ func TestRedact_OverlapAcrossSplitWrites(t *testing.T) {
 	got := buf.String()
 	if got != "[REDACTED:S1][REDACTED:S2]" {
 		t.Errorf("got %q; want \"[REDACTED:S1][REDACTED:S2]\"", got)
+	}
+
+	// The second secret starts inside bytes already covered by the first.
+	buf.Reset()
+	rw.Write([]byte("ABC"))
+	rw.Write([]byte("D"))
+	rw.Flush()
+	if got := buf.String(); got != "[REDACTED:S1][REDACTED:S2]" {
+		t.Errorf("split after the first match: got %q", got)
 	}
 }
 
@@ -518,6 +530,316 @@ func TestRedact_EncodingBypass_ShortSecretSkipsEncodedForms(t *testing.T) {
 	}
 }
 
+// redactChunked feeds input in fixed-size writes and returns the full output.
+func redactChunked(t *testing.T, secret, input string, stride int) string {
+	t.Helper()
+	var buf bytes.Buffer
+	rw := NewRedactingWriter(&buf, []NamedSecret{{Name: "K", Value: []byte(secret)}})
+	defer rw.Destroy()
+	for start := 0; start < len(input); start += stride {
+		if _, err := rw.Write([]byte(input[start:min(start+stride, len(input))])); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := rw.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.String()
+}
+
+// The secret's byte offset inside the encoded message, and whatever follows
+// it, must not decide whether the base64 is recognized. HTTP Basic auth
+// (`user:secret`) and `echo "$K" | base64` are the everyday cases.
+func TestRedact_Base64EmbeddedSecret(t *testing.T) {
+	encodings := map[string]*base64.Encoding{
+		"std": base64.StdEncoding, "raw_std": base64.RawStdEncoding,
+		"url": base64.URLEncoding, "raw_url": base64.RawURLEncoding,
+	}
+	for _, secret := range []string{"fake-12", "fake-123", "fake-1234", "f?ke>>secret~~\xff\xfe+/value"} {
+		for _, prefix := range []string{"", "u", "us", "user:", "Bearer "} {
+			for _, suffix := range []string{"", "\n", ":x", "@host"} {
+				for name, enc := range encodings {
+					encoded := enc.EncodeToString([]byte(prefix + secret + suffix))
+					// Characters carrying only bits of the secret.
+					start := (len(prefix)*8 + 5) / 6
+					end := (len(prefix) + len(secret)) * 8 / 6
+					core := encoded[start:end]
+					for _, stride := range []int{1, 7, 4096} {
+						got := redactChunked(t, secret, "Authorization: Basic "+encoded+"\n", stride)
+						if strings.Contains(got, core) || !strings.Contains(got, "[REDACTED:K]") {
+							t.Errorf("%s prefix=%q suffix=%q secret=%q stride=%d leaked: %q", name, prefix, suffix, secret, stride, got)
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestRedact_MultilineSecretLines(t *testing.T) {
+	const secret = "-----BEGIN FAKE KEY-----\nTUlJRmFrZUxpbmVPbmU\r\n  TUlJRmFrZUxpbmVUd28\nshort\n-----END FAKE KEY-----\n"
+	for _, tc := range []struct{ name, input, want string }{
+		{"whole value is one token", "a " + secret + "z", "a [REDACTED:K]z"},
+		{"single line", "x TUlJRmFrZUxpbmVPbmU y", "x [REDACTED:K] y"},
+		{"reindented", "    TUlJRmFrZUxpbmVPbmU\n    TUlJRmFrZUxpbmVUd28\n", "    [REDACTED:K]\n    [REDACTED:K]\n"},
+		{"json escaped newlines", `{"k":"TUlJRmFrZUxpbmVPbmU\r\n  TUlJRmFrZUxpbmVUd28\n"}`, `{"k":"[REDACTED:K]\r\n  [REDACTED:K]\n"}`},
+		{"truncated value", "-----BEGIN FAKE KEY-----\nTUlJRmFrZUxpbmVPbmU\r\ncut", "[REDACTED:K]\n[REDACTED:K]\r\ncut"},
+		{"short line stays readable", "a short word", "a short word"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for stride := 1; stride <= len(tc.input); stride++ {
+				if got := redactChunked(t, secret, tc.input, stride); got != tc.want {
+					t.Fatalf("stride=%d got %q, want %q", stride, got, tc.want)
+				}
+			}
+		})
+	}
+}
+
+// A complete short match must not be released while a longer secret that
+// starts at the same byte can still complete in the next write.
+func TestRedact_LongerSecretSplitAfterShorterMatch(t *testing.T) {
+	var buf bytes.Buffer
+	rw := NewRedactingWriter(&buf, []NamedSecret{
+		{Name: "short", Value: []byte("ABC")},
+		{Name: "long", Value: []byte("ABCDEF")},
+	})
+	rw.Write([]byte("x ABC"))
+	rw.Write([]byte("DEF y"))
+	rw.Flush()
+	if got := buf.String(); got != "x [REDACTED:long] y" {
+		t.Errorf("got %q", got)
+	}
+}
+
+// wrapText breaks s into lines of width characters, like GNU base64 or xxd -p.
+func wrapText(s, eol string, width int) string {
+	var b strings.Builder
+	for start := 0; start < len(s); start += width {
+		b.WriteString(s[start:min(start+width, len(s))])
+		b.WriteString(eol)
+	}
+	return b.String()
+}
+
+// sequenceText returns n characters without long repetitions.
+func sequenceText(n int) string {
+	var b strings.Builder
+	for i := 0; b.Len() < n; i++ {
+		fmt.Fprintf(&b, "%05d-", i*7919%100000)
+	}
+	return b.String()[:n]
+}
+
+func TestRedact_WrappedEncodedSecret(t *testing.T) {
+	secret := "fake-" + strings.Repeat("0a1B~?>", 12)
+	encoders := map[string]func([]byte) string{
+		"base64": base64.StdEncoding.EncodeToString,
+		"url":    base64.RawURLEncoding.EncodeToString,
+		"hex":    hex.EncodeToString,
+	}
+	for name, encode := range encoders {
+		core := encode([]byte(secret))
+		core = core[:len(core)-4] // Trailing characters depend on what follows.
+		for _, prefix := range []string{"", "abc", strings.Repeat("p", 54), strings.Repeat("p", 57)} {
+			for _, eol := range []string{"\n", "\r\n"} {
+				for _, width := range []int{60, 64, 76} {
+					input := wrapText(encode([]byte(prefix+secret+"xyz")), eol, width)
+					for stride := 1; stride <= width+3; stride++ {
+						got := redactChunked(t, secret, input, stride)
+						if !strings.Contains(got, "[REDACTED:K]") {
+							t.Fatalf("%s prefix=%d width=%d stride=%d not redacted: %q", name, len(prefix), width, stride, got)
+						}
+						flat := strings.NewReplacer("\r", "", "\n", "").Replace(got)
+						for i := 0; i+fragmentMinLen <= len(core); i++ {
+							if strings.Contains(flat, core[i:i+fragmentMinLen]) {
+								t.Fatalf("%s prefix=%d width=%d stride=%d leaked: %q", name, len(prefix), width, stride, got)
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+// A line whose last characters happen to start an encoded form must reach the
+// reader immediately; a peer waiting for that line would otherwise deadlock.
+func TestRedact_CompleteLineIsNotHeld(t *testing.T) {
+	secret := []byte("fake-secret") // base64 starts with "ZmFr".
+	encoded := base64.StdEncoding.EncodeToString(secret)
+	unpadded := strings.TrimRight(encoded, "=")
+	for _, tc := range []struct{ name, line, next, want, wantAfter string }{
+		{"coincidence", "READY Z\n", "next\n", "READY Z\n", "READY Z\nnext\n"},
+		{"coincidence crlf", "READY Zm\r\n", "next\n", "READY Zm\r\n", "READY Zm\r\nnext\n"},
+		{"next line already started", "READY Zm\nF", "irst\n", "READY Zm\nF", "READY Zm\nFirst\n"},
+		{"split just after the start", "x Zm\n", encoded[2:] + "\n", "x Zm\n", "x Zm\n[REDACTED:K]\n"},
+		{"unpadded form", unpadded + "\n", "next\n", "[REDACTED:K]\n", "[REDACTED:K]\nnext\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			rw := NewRedactingWriter(&buf, []NamedSecret{{Name: "K", Value: secret}})
+			defer rw.Destroy()
+			rw.Write([]byte(tc.line))
+			if got := buf.String(); got != tc.want {
+				t.Errorf("after line: got %q, want %q", got, tc.want)
+			}
+			rw.Write([]byte(tc.next))
+			rw.Flush()
+			if got := buf.String(); got != tc.wantAfter {
+				t.Errorf("after next: got %q, want %q", got, tc.wantAfter)
+			}
+		})
+	}
+}
+
+// Line breaks inside a complete match must not count as matched characters:
+// they would make a longer secret that shares the prefix look already covered.
+func TestRedact_WrappedSecretExtendsAnother(t *testing.T) {
+	long := sequenceText(400)
+	short := long[:300]
+	encoded := base64.StdEncoding.EncodeToString([]byte(long))
+	tail := encoded[len(short)/3*4:]
+	input := wrapText(encoded, "\r\n", 20)
+	for cut := range len(input) {
+		var buf bytes.Buffer
+		rw := NewRedactingWriter(&buf, []NamedSecret{
+			{Name: "short", Value: []byte(short)},
+			{Name: "long", Value: []byte(long)},
+		})
+		rw.Write([]byte(input[:cut]))
+		rw.Write([]byte(input[cut:]))
+		rw.Flush()
+		rw.Destroy()
+		flat := strings.ReplaceAll(buf.String(), "\r\n", "")
+		for i := 0; i+fragmentMinLen <= len(tail); i++ {
+			if strings.Contains(flat, tail[i:i+fragmentMinLen]) {
+				t.Fatalf("cut=%d leaked: %q", cut, buf.String())
+			}
+		}
+	}
+}
+
+// Restarting the comparison on every write would take minutes here.
+func TestRedact_LargeSecretByteByByte(t *testing.T) {
+	value := sequenceText(maxSecretSize)
+	wrapped := wrapText(base64.StdEncoding.EncodeToString([]byte(value)), "\n", 76)
+	if got := redactChunked(t, value, wrapped, 1); got != "[REDACTED:K]\n" {
+		t.Errorf("got %d bytes starting with %.80q", len(got), got)
+	}
+}
+
+// A repetitive value matches again from every position of its own output.
+// Comparing all of it from each one takes at least 15 seconds here.
+func TestRedact_LargeRepetitiveSecret(t *testing.T) {
+	for _, unit := range []string{"a", "abcdefg"} {
+		value := strings.Repeat(unit, maxSecretSize/len(unit))
+		wrapped := wrapText(base64.StdEncoding.EncodeToString([]byte(value)), "\n", 76)
+		cut := value[:len(value)-1] + "#" // Diverges at the last byte.
+		start := time.Now()
+		for _, stride := range []int{64, len(wrapped)} {
+			if got := redactChunked(t, value, wrapped, stride); !strings.HasPrefix(got, "[REDACTED:K]") || len(got) > 200 {
+				t.Errorf("unit=%q stride=%d: got %d bytes starting with %.80q", unit, stride, len(got), got)
+			}
+			if got := redactChunked(t, value, cut, stride); got != cut {
+				t.Errorf("unit=%q stride=%d: changed output that is not the secret", unit, stride)
+			}
+		}
+		if elapsed := time.Since(start); elapsed > 5*time.Second {
+			t.Errorf("unit=%q took %v", unit, elapsed)
+		}
+	}
+}
+
+func TestRedact_DestroyWipesRepetitionTables(t *testing.T) {
+	value := []byte(strings.Repeat("a", 2*overlapMinLen))
+	rw := NewRedactingWriter(io.Discard, []NamedSecret{{Name: "K", Value: value}})
+	rw.Write(bytes.Repeat(value, 2))
+	var tables [][]int32
+	for _, o := range rw.overlaps {
+		if o.repeats != nil {
+			tables = append(tables, o.repeats)
+		}
+	}
+	if len(tables) == 0 {
+		t.Fatal("no repetition table was built")
+	}
+	rw.Destroy()
+	for _, table := range tables {
+		if slices.ContainsFunc(table, func(n int32) bool { return n != 0 }) {
+			t.Fatal("Destroy did not wipe a repetition table")
+		}
+	}
+}
+
+// What an overlap proves must equal what comparing the output again finds.
+func TestRedact_OverlapEqualsFullComparison(t *testing.T) {
+	rng := rand.New(rand.NewPCG(1, 2))
+	resumed := 0
+	for range 3000 {
+		unit := make([]byte, 1+rng.IntN(6))
+		for i := range unit {
+			unit[i] = "aab"[rng.IntN(3)]
+		}
+		value := bytes.Repeat(unit, (overlapMinLen+rng.IntN(100))/len(unit)+1)
+		secret := &redactSecret{name: "K", value: value, wrapped: rng.IntN(2) == 0}
+		var text []byte
+		for len(text) < 600 {
+			text = append(text, value[:rng.IntN(len(value)+1)]...)
+			if rng.IntN(3) == 0 {
+				text = append(text, "ab\n"[rng.IntN(3)])
+			}
+		}
+		if secret.wrapped {
+			text = []byte(wrapText(string(text), []string{"\n", "\r\n"}[rng.IntN(2)], 5+rng.IntN(80)))
+		}
+		r := &RedactingWriter{}
+		for at, c := range text {
+			if c == value[0] {
+				want := pendingForm{secret: secret}
+				wantAlive := want.advance(text[at:])
+				got := pendingForm{secret: secret}
+				gotAlive := true
+				if r.overlapEnd > at {
+					gotAlive = r.resumeOverlap(&got, text, at)
+				}
+				if got.matched > 0 || !gotAlive {
+					resumed++
+				}
+				gotAlive = gotAlive && got.advance(text[at:])
+				if gotAlive != wantAlive || (wantAlive && got != want) {
+					t.Fatalf("at=%d value=%q text=%q: got %v %d/%d, want %v %d/%d", at, value, text,
+						gotAlive, got.matched, got.pos, wantAlive, want.matched, want.pos)
+				}
+				if got.matched >= overlapMinLen {
+					r.recordOverlap(got, text, at)
+				}
+			}
+		}
+	}
+	if resumed == 0 {
+		t.Fatal("no comparison was resumed from an overlap")
+	}
+}
+
+// Only single line breaks are skipped, so blank output cannot grow the holdover.
+func TestRedact_BlankLinesDoNotAccumulate(t *testing.T) {
+	var buf bytes.Buffer
+	rw := NewRedactingWriter(&buf, []NamedSecret{{Name: "K", Value: []byte("fake-secret")}})
+	defer rw.Destroy()
+	rw.Write([]byte("Z"))
+	for range 100 {
+		rw.Write([]byte("\n"))
+	}
+	if len(rw.holdover) > 4 {
+		t.Errorf("holdover grew to %d bytes", len(rw.holdover))
+	}
+	rw.Flush()
+	if got := buf.String(); got != "Z"+strings.Repeat("\n", 100) {
+		t.Errorf("got %q", got)
+	}
+}
+
 // TestEncodedSecretForms_NoDuplicates locks that the de-dup path in
 // NewRedactingWriter eats coincidentally-equal forms (e.g. an input
 // where base64-std and base64-url happen to render identically because
@@ -572,9 +894,9 @@ func TestRedact_ScratchWipedAfterWriteAndFlush(t *testing.T) {
 	rw := NewRedactingWriter(io.Discard, []NamedSecret{{Name: "K", Value: []byte("fake-secret")}})
 	defer rw.Destroy()
 	rw.Write([]byte("ordinary fake-sec"))
-	for _, b := range rw.work {
+	for _, b := range rw.holdover[len(rw.holdover):cap(rw.holdover)] {
 		if b != 0 {
-			t.Fatal("consumed work retains plaintext")
+			t.Fatal("consumed input retains plaintext")
 		}
 	}
 	for _, b := range rw.out[:cap(rw.out)] {
@@ -612,15 +934,21 @@ func TestRedact_PairConcurrentStreamsAndDestroy(t *testing.T) {
 // Arbitrary chunks must never expose a registered complete form. Delimiters
 // prevent accidental overlapping matches between the synthetic forms.
 func FuzzRedactEncodedChunkBoundaries(f *testing.F) {
-	f.Add([]byte("token"), uint8(1))
-	f.Add([]byte("overlapping fake prefix"), uint8(7))
-	f.Fuzz(func(t *testing.T, seed []byte, chunk uint8) {
+	f.Add([]byte("token"), uint8(1), uint8(0))
+	f.Add([]byte("overlapping fake prefix"), uint8(7), uint8(60))
+	f.Fuzz(func(t *testing.T, seed []byte, chunk, width uint8) {
 		if len(seed) > 64 {
 			seed = seed[:64]
 		}
 		raw := append([]byte("fake-"), hex.AppendEncode(nil, seed)...)
-		forms := encodedSecretForms(raw)
+		raw = append(raw, "\nline-"...)
+		raw = hex.AppendEncode(raw, seed)
+		plain, forms := secretForms(raw)
 		input := bytes.Join(forms, []byte("|"))
+		if width > 0 {
+			input = []byte(wrapText(string(input), "\n", int(width)))
+		}
+		input = append(append(input, '|'), bytes.Join(plain, []byte("|"))...)
 		var output bytes.Buffer
 		rw := NewRedactingWriter(&output, []NamedSecret{{Name: "K", Value: raw}})
 		defer rw.Destroy()
@@ -634,9 +962,15 @@ func FuzzRedactEncodedChunkBoundaries(f *testing.F) {
 		if err := rw.Flush(); err != nil {
 			t.Fatal(err)
 		}
+		unwrapped := bytes.ReplaceAll(output.Bytes(), []byte("\n"), nil)
 		for _, form := range forms {
+			if bytes.Contains(unwrapped, form) {
+				t.Fatalf("encoded form survived chunked writes")
+			}
+		}
+		for _, form := range plain {
 			if bytes.Contains(output.Bytes(), form) {
-				t.Fatalf("registered form survived chunked writes")
+				t.Fatalf("plain form survived chunked writes")
 			}
 		}
 	})
@@ -664,6 +998,32 @@ func BenchmarkRedactingWriter(b *testing.B) {
 				b.ResetTimer()
 				for range b.N {
 					rw.Write(workload.input)
+				}
+			})
+		}
+	}
+}
+
+// BenchmarkRedactingWriterLargeSecret prints the largest storable value in small
+// writes, which keeps one long partial match pending. Time per byte must not
+// depend on the size, even for a value that repeats itself.
+func BenchmarkRedactingWriterLargeSecret(b *testing.B) {
+	for _, size := range []int{4 << 10, 16 << 10, maxSecretSize} {
+		value, repeated := sequenceText(size), strings.Repeat("a", size)
+		for _, form := range []struct{ name, value, text string }{
+			{"raw", value, value},
+			{"wrapped", value, wrapText(base64.StdEncoding.EncodeToString([]byte(value)), "\n", 76)},
+			{"repetitive", repeated, wrapText(base64.StdEncoding.EncodeToString([]byte(repeated)), "\n", 76)},
+		} {
+			b.Run(fmt.Sprintf("%s/%dKiB", form.name, size>>10), func(b *testing.B) {
+				rw := NewRedactingWriter(io.Discard, []NamedSecret{{Name: "K", Value: []byte(form.value)}})
+				defer rw.Destroy()
+				b.SetBytes(int64(len(form.text)))
+				for b.Loop() {
+					for start := 0; start < len(form.text); start += 64 {
+						rw.Write([]byte(form.text[start:min(start+64, len(form.text))]))
+					}
+					rw.Flush()
 				}
 			})
 		}

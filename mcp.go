@@ -16,7 +16,7 @@
 //     *accidental* echo to stdout/stderr; it is not a sandbox.
 //
 //  2. ENCODING BYPASS. The redactor registers each secret's raw, base64
-//     (std/URL, ±pad), and hex forms (see encodedSecretForms), so common
+//     (std/URL, ±pad), and hex forms (see secretForms), so common
 //     accidental re-encodings are caught. Exotic encodings (URL-percent,
 //     base32, custom ciphers) are not; an adversary can always pick one.
 //
