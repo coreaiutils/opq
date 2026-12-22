@@ -20,6 +20,12 @@ registered form, so a value that straddles a write boundary is still matched. Th
 is held even when a shorter form already matches there, because the longer one may
 complete in the next write.
 
+Encoded forms also continue across line breaks (see [Encoded forms](#encoded-forms)), so
+the last characters of almost any line could be the start of one. Holding them would
+stall a peer that waits for the complete line. When fewer than 8 characters of a form
+match before a line end, the line is released at once and the redactor remembers it, so
+the rest of the form is still redacted if it arrives in the next write.
+
 ## Overlapping secrets
 
 If two stored secrets overlap (`ABC` and `BCD` are both registered and the subprocess
@@ -50,11 +56,16 @@ not register twice. Secrets shorter than 4 bytes (`encodingMinRawLen`) skip the 
 forms, because their short encoded outputs match innocuous log text too often; the raw
 form still registers.
 
-The last two groups cover only part of a value, so they need at least 8 characters
+Tools wrap long encoded output: GNU `base64` at 76 columns, `openssl base64` at 64,
+`xxd -p` at 60. Base64 and hex forms therefore match with a single line break (LF or
+CRLF) between any two characters, and the token replaces the breaks as well. Indented
+or otherwise decorated lines of encoded output are not matched.
+
+Embedded base64 and single lines cover only part of a value, so they need at least 8 characters
 (`fragmentMinLen`) to avoid matching ordinary words. Shorter lines of a multiline value
 are redacted only as part of the whole value. When base64 surrounds the value with other
 bytes, the character at each edge mixes both and stays visible, exposing at most 4 bits
-per edge. Base64 wrapped across lines (GNU `base64` wraps at 76 columns) is not matched.
+per edge.
 
 URL percent-encoding and JSON-string escaping are not registered, since both are no-ops
 for typical alphanumeric API keys. Ciphers (rot13, XOR, base32) and entropy heuristics
