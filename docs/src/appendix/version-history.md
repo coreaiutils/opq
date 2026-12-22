@@ -4,7 +4,33 @@
 review closing confirmed exploits. This appendix records that history so the reasoning
 behind each control is preserved.
 
-## v2.0.0 (current)
+## v2.0.2 (current)
+
+Closes gaps in output redaction and fixes a hang in the example policy proxy. Upgrade if a
+child process prints secrets as base64, hex, or multiline text.
+
+### Upgrade notes
+
+Restart running `opq mcp` servers and policy proxies after upgrading; they keep using the
+old redactor until then. Stored secrets need no migration.
+
+### Changes
+
+- **Embedded base64:** Redacts a secret encoded together with other bytes, such as an HTTP
+  Basic `user:secret` header or `echo "$K" | base64`.
+- **Wrapped base64 and hex:** Redacts encoded output that continues across line breaks, as
+  printed by GNU `base64`, `openssl base64`, and `xxd -p`.
+- **Multiline values:** Redacts each line of 8 or more characters of a multiline secret,
+  such as an indented or truncated PEM key. Common lines, such as a PEM header, are now
+  redacted wherever the child prints them.
+- **Large values:** Redaction time stays proportional to the output when a large secret is
+  printed in small pieces or repeats itself.
+- **Policy proxy example:** Fixes a hang when the upstream handshake fails. An upstream
+  that ignores the closed connection now delays the error by a few seconds.
+
+See [The Redactor](../security/redactor.md) for the remaining limits.
+
+## v2.0.0
 
 Released 2026-12-14. Removes local macOS Keychain / `vault.enc` / `opq migrate` support,
 adds HashiCorp Vault and Proton Pass backends, and moves the canonical module and tap to
