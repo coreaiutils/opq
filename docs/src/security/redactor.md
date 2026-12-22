@@ -22,9 +22,9 @@ complete in the next write.
 
 Encoded forms also continue across line breaks (see [Encoded forms](#encoded-forms)), so
 the last characters of almost any line could be the start of one. Holding them would
-stall a peer that waits for the complete line. When fewer than 8 characters of a form
-match before a line end, the line is released at once and the redactor remembers it, so
-the rest of the form is still redacted if it arrives in the next write.
+stall a peer that waits for the complete line. When a possible form crosses a line break
+with fewer than 8 characters matched, those bytes are released at once and the redactor
+remembers them, so the rest of the form is still redacted if it arrives in the next write.
 
 ## Overlapping secrets
 

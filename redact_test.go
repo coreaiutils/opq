@@ -660,6 +660,7 @@ func TestRedact_CompleteLineIsNotHeld(t *testing.T) {
 	for _, tc := range []struct{ name, line, next, want, wantAfter string }{
 		{"coincidence", "READY Z\n", "next\n", "READY Z\n", "READY Z\nnext\n"},
 		{"coincidence crlf", "READY Zm\r\n", "next\n", "READY Zm\r\n", "READY Zm\r\nnext\n"},
+		{"next line already started", "READY Zm\nF", "irst\n", "READY Zm\nF", "READY Zm\nFirst\n"},
 		{"split just after the start", "x Zm\n", encoded[2:] + "\n", "x Zm\n", "x Zm\n[REDACTED:K]\n"},
 		{"unpadded form", unpadded + "\n", "next\n", "[REDACTED:K]\n", "[REDACTED:K]\nnext\n"},
 	} {
@@ -677,6 +678,36 @@ func TestRedact_CompleteLineIsNotHeld(t *testing.T) {
 				t.Errorf("after next: got %q, want %q", got, tc.wantAfter)
 			}
 		})
+	}
+}
+
+// Line breaks inside a complete match must not count as matched characters:
+// they would make a longer secret that shares the prefix look already covered.
+func TestRedact_WrappedSecretExtendsAnother(t *testing.T) {
+	var seq strings.Builder
+	for i := range 80 {
+		fmt.Fprintf(&seq, "%04d-", i*7919%10000)
+	}
+	short, long := seq.String()[:300], seq.String()
+	encoded := base64.StdEncoding.EncodeToString([]byte(long))
+	tail := encoded[len(short)/3*4:]
+	input := wrapText(encoded, "\r\n", 20)
+	for cut := range len(input) {
+		var buf bytes.Buffer
+		rw := NewRedactingWriter(&buf, []NamedSecret{
+			{Name: "short", Value: []byte(short)},
+			{Name: "long", Value: []byte(long)},
+		})
+		rw.Write([]byte(input[:cut]))
+		rw.Write([]byte(input[cut:]))
+		rw.Flush()
+		rw.Destroy()
+		flat := strings.ReplaceAll(buf.String(), "\r\n", "")
+		for i := 0; i+fragmentMinLen <= len(tail); i++ {
+			if strings.Contains(flat, tail[i:i+fragmentMinLen]) {
+				t.Fatalf("cut=%d leaked: %q", cut, buf.String())
+			}
+		}
 	}
 }
 

@@ -354,15 +354,14 @@ func (r *RedactingWriter) scan(work []byte, finalize bool) (out, holdover []byte
 	emitUpTo := r.released // bytes [0, emitUpTo) are already emitted or covered by a token
 	coveredBy := ""
 	keepFrom, done := len(work), len(work) // tail to keep, and how much of work is emitted
-	lineEnd := len(work) > 0 && (work[len(work)-1] == '\n' || work[len(work)-1] == '\r')
 	for i, c := range work {
 		// Find the longest exact match at position i, and the longest form that
 		// may still complete there.
 		rest := work[i:]
-		bestLen := 0
+		bestLen := 0 // bytes of work, line breaks included
 		bestName := ""
-		pendingLen := 0
-		pendingLine := true // every pending form is continuing past a line end
+		bestChars, pendingChars := 0, 0 // bytes of the form, line breaks excluded
+		pendingLine := true             // every pending form crosses a line break
 		candidates := r.candidates[c]
 		for j := range candidates {
 			s := &candidates[j]
@@ -374,15 +373,16 @@ func (r *RedactingWriter) scan(work []byte, finalize bool) (out, holdover []byte
 			if span > bestLen {
 				bestLen = span
 				bestName = s.name
+				bestChars = len(s.value)
 			}
 			if partial > 0 {
-				pendingLen = max(pendingLen, partial)
-				pendingLine = pendingLine && s.wrapped && lineEnd
+				pendingChars = max(pendingChars, partial)
+				pendingLine = pendingLine && len(rest) > partial
 			}
 		}
-		if !finalize && pendingLen > 0 {
+		if !finalize && pendingChars > 0 {
 			keepFrom = min(keepFrom, i)
-			if !pendingLine || pendingLen >= max(fragmentMinLen, bestLen+1) {
+			if !pendingLine || pendingChars >= max(fragmentMinLen, bestChars+1) {
 				done = max(emitUpTo, i)
 				break
 			}
