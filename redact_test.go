@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"math/rand/v2"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -746,6 +747,27 @@ func TestRedact_LargeRepetitiveSecret(t *testing.T) {
 		}
 		if elapsed := time.Since(start); elapsed > 5*time.Second {
 			t.Errorf("unit=%q took %v", unit, elapsed)
+		}
+	}
+}
+
+func TestRedact_DestroyWipesRepetitionTables(t *testing.T) {
+	value := []byte(strings.Repeat("a", 2*overlapMinLen))
+	rw := NewRedactingWriter(io.Discard, []NamedSecret{{Name: "K", Value: value}})
+	rw.Write(bytes.Repeat(value, 2))
+	var tables [][]int32
+	for _, o := range rw.overlaps {
+		if o.repeats != nil {
+			tables = append(tables, o.repeats)
+		}
+	}
+	if len(tables) == 0 {
+		t.Fatal("no repetition table was built")
+	}
+	rw.Destroy()
+	for _, table := range tables {
+		if slices.ContainsFunc(table, func(n int32) bool { return n != 0 }) {
+			t.Fatal("Destroy did not wipe a repetition table")
 		}
 	}
 }

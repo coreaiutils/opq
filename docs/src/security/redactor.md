@@ -97,7 +97,7 @@ scratch are mutable byte slices on the ordinary Go heap, so they are **not** cov
 by `memguard`'s page locking. Encodings are built directly into byte slices, duplicate
 forms are wiped immediately, and consumed input and output scratch are wiped after
 each write or flush. Replacing scratch storage wipes its old backing array; `Destroy`
-wipes the remaining partial prefix, scratch, and patterns.
+wipes the remaining partial prefix, scratch, patterns, and repetition tables.
 
 This reduces plaintext lifetime but does not guarantee that every copy is locked or
 wiped. In particular, Go's `os/exec` API requires environment strings, and clearing

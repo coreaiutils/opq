@@ -476,6 +476,9 @@ func (r *RedactingWriter) Destroy() {
 	r.released = 0
 	r.held = heldMatch{}
 	r.forms = nil
+	for _, o := range r.overlaps {
+		clear(o.repeats)
+	}
 	r.overlaps = nil
 }
 
