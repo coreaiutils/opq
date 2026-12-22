@@ -23,7 +23,6 @@ type RedactingWriter struct {
 	mu          sync.Mutex
 	w           io.Writer
 	secrets     []redactSecret
-	maxLen      int
 	holdover    []byte
 	work        []byte
 	out         []byte
@@ -86,9 +85,6 @@ func NewRedactingWriter(w io.Writer, secrets []NamedSecret) *RedactingWriter {
 			entry := redactSecret{name: s.Name, value: form}
 			rw.secrets = append(rw.secrets, entry)
 			rw.candidates[form[0]] = append(rw.candidates[form[0]], entry)
-			if len(form) > rw.maxLen {
-				rw.maxLen = len(form)
-			}
 		}
 	}
 	return rw
@@ -101,7 +97,7 @@ func NewRedactingWriterPair(stdout, stderr io.Writer, secrets []NamedSecret) (*R
 	first := NewRedactingWriter(stdout, secrets)
 	first.patternRefs.Add(1)
 	second := &RedactingWriter{w: stderr, secrets: first.secrets,
-		maxLen: first.maxLen, candidates: first.candidates, patternRefs: first.patternRefs}
+		candidates: first.candidates, patternRefs: first.patternRefs}
 	if tr, ok := stderr.(truncatedReporter); ok {
 		second.downTrunc = tr
 	}
@@ -113,9 +109,16 @@ func NewRedactingWriterPair(stdout, stderr io.Writer, secrets []NamedSecret) (*R
 // output. The raw form is always registered regardless.
 const encodingMinRawLen = 4
 
+// fragmentMinLen is the floor for forms that cover only part of a value (one
+// line, or the base64 characters independent of neighboring bytes). Shorter
+// fragments collide with ordinary words.
+const fragmentMinLen = 8
+
 // encodedSecretForms returns the byte sequences to match for a secret: the raw
 // bytes, plus (for secrets >= encodingMinRawLen) base64 std/URL ±padding and hex
-// lower/upper, the encodings a tool is likely to emit by accident.
+// lower/upper, the encodings a tool is likely to emit by accident. Fragments
+// (see base64Fragments and lineFragments) cover a value that is encoded together
+// with other bytes or printed one line at a time.
 //
 // Deliberately NOT covered: URL percent-encoding and JSON escaping (both equal
 // the raw for typical alphanumeric keys), arbitrary ciphers (unbounded), and
@@ -146,6 +149,44 @@ func encodedSecretForms(raw []byte) [][]byte {
 		}
 	}
 	forms = append(forms, lower, upper)
+	forms = append(forms, base64Fragments(raw)...)
+	return append(forms, lineFragments(raw)...)
+}
+
+// base64Fragments returns the base64 characters determined by raw alone when it
+// is encoded inside a larger message, such as the `user:secret` of HTTP Basic
+// auth. Base64 maps 3-byte groups, so the text depends on raw's offset modulo 3.
+// Up to one character at each end also carries neighboring bits and cannot be
+// matched; it exposes at most 4 bits of the value.
+func base64Fragments(raw []byte) [][]byte {
+	var forms [][]byte
+	for offset := range 3 {
+		padded := make([]byte, offset+len(raw))
+		copy(padded[offset:], raw)
+		start := (offset*8 + 5) / 6
+		end := len(padded) * 8 / 6
+		if end-start >= fragmentMinLen {
+			for _, enc := range []*base64.Encoding{base64.RawStdEncoding, base64.RawURLEncoding} {
+				dst := make([]byte, enc.EncodedLen(len(padded)))
+				enc.Encode(dst, padded)
+				forms = append(forms, bytes.Clone(dst[start:end]))
+				memguard.WipeBytes(dst)
+			}
+		}
+		memguard.WipeBytes(padded)
+	}
+	return forms
+}
+
+// lineFragments returns the lines of a multiline value, so a PEM key stays
+// redacted when a tool indents it, escapes its newlines, or prints part of it.
+func lineFragments(raw []byte) [][]byte {
+	var forms [][]byte
+	for line := range bytes.Lines(raw) {
+		if line = bytes.TrimSpace(line); len(line) >= fragmentMinLen {
+			forms = append(forms, bytes.Clone(line))
+		}
+	}
 	return forms
 }
 
@@ -249,7 +290,8 @@ func (r *RedactingWriter) Destroy() {
 // scan walks work byte-by-byte, emitting [REDACTED:NAME] for the longest secret
 // matching at each position and suppressing bytes inside an already-matched
 // region. A tail that could be a secret prefix is held over for the next Write
-// (unless finalize, when no more input is coming).
+// (unless finalize, when no more input is coming), even if a shorter form already
+// matches there: releasing it early would expose the rest of the longer one.
 //
 // Two cursors make overlapping secrets work: i tests every position as a
 // potential start; emitUpTo tracks how far coverage extends so inner bytes are
@@ -257,46 +299,41 @@ func (r *RedactingWriter) Destroy() {
 func (r *RedactingWriter) scan(work []byte, finalize bool) (out, holdover []byte) {
 	out = resizeRedactionScratch(r.out, len(work))[:0]
 	emitUpTo := 0 // bytes [0, emitUpTo) are already covered by a redaction token
+	coveredBy := ""
 	i := 0
 	for i < len(work) {
-		// Find the longest exact match at position i.
+		// Find the longest exact match at position i, unless a longer form may
+		// still complete there.
+		rest := work[i:]
 		bestLen := 0
 		bestName := ""
 		for _, s := range r.candidates[work[i]] {
-			if len(s.value) <= len(work)-i && bytes.HasPrefix(work[i:], s.value) {
+			if bytes.HasPrefix(rest, s.value) {
 				if len(s.value) > bestLen {
 					bestLen = len(s.value)
 					bestName = s.name
 				}
+			} else if !finalize && i >= emitUpTo && bytes.HasPrefix(s.value, rest) {
+				holdover = resizeRedactionScratch(r.holdover, len(rest))
+				copy(holdover, rest)
+				return out, holdover
 			}
 		}
-		if bestLen > 0 {
+		if end := i + bestLen; bestLen > 0 && (end > emitUpTo || bestName != coveredBy) {
 			out = appendRedactionOutput(out, []byte("[REDACTED:"))
 			out = appendRedactionOutput(out, []byte(bestName))
 			out = appendRedactionOutput(out, []byte{']'})
-			end := i + bestLen
 			if end > emitUpTo {
 				emitUpTo = end
+				coveredBy = bestName
 			}
 			i++
 			continue
 		}
-		// No exact match at i.
 		if i < emitUpTo {
 			// This byte is inside a previously matched region; suppress it.
 			i++
 			continue
-		}
-		// Check for a partial-prefix match at i (only meaningful when i is
-		// not already covered and the tail is shorter than the longest secret).
-		if !finalize && len(work)-i < r.maxLen {
-			for _, s := range r.candidates[work[i]] {
-				if len(work)-i < len(s.value) && bytes.HasPrefix(s.value, work[i:]) {
-					holdover = resizeRedactionScratch(r.holdover, len(work)-i)
-					copy(holdover, work[i:])
-					return out, holdover
-				}
-			}
 		}
 		out = appendRedactionOutput(out, work[i:i+1])
 		i++

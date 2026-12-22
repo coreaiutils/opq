@@ -75,8 +75,8 @@ the exploit behind each):
 - A malicious subprocess exfiltrating via a non-network path the sandbox does not cover
   (loopback service, kernel keyring, custom Unix socket).
 - A tamper-evident audit log. The log is `0600` but not cryptographically signed.
-- Exotic encoding evasion of the redactor. Base64 and hex are covered; URL
-  percent-encoding, JSON-string escaping, rot13/XOR/base32, and arbitrary ciphers are
+- Exotic encoding evasion of the redactor. Base64 and hex are covered; line-wrapped
+  base64, URL percent-encoding, JSON-string escaping, rot13/XOR/base32, and arbitrary ciphers are
   not.
 - Terminal-escape exfiltration via the rendering client. `opq` redacts secret values but
   does not strip OSC 52 / DCS escape sequences; clients should sanitize tool output

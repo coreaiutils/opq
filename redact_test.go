@@ -518,6 +518,88 @@ func TestRedact_EncodingBypass_ShortSecretSkipsEncodedForms(t *testing.T) {
 	}
 }
 
+// redactChunked feeds input in fixed-size writes and returns the full output.
+func redactChunked(t *testing.T, secret, input string, stride int) string {
+	t.Helper()
+	var buf bytes.Buffer
+	rw := NewRedactingWriter(&buf, []NamedSecret{{Name: "K", Value: []byte(secret)}})
+	defer rw.Destroy()
+	for start := 0; start < len(input); start += stride {
+		if _, err := rw.Write([]byte(input[start:min(start+stride, len(input))])); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := rw.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.String()
+}
+
+// The secret's byte offset inside the encoded message, and whatever follows
+// it, must not decide whether the base64 is recognized. HTTP Basic auth
+// (`user:secret`) and `echo "$K" | base64` are the everyday cases.
+func TestRedact_Base64EmbeddedSecret(t *testing.T) {
+	encodings := map[string]*base64.Encoding{
+		"std": base64.StdEncoding, "raw_std": base64.RawStdEncoding,
+		"url": base64.URLEncoding, "raw_url": base64.RawURLEncoding,
+	}
+	for _, secret := range []string{"fake-12", "fake-123", "fake-1234", "f?ke>>secret~~\xff\xfe+/value"} {
+		for _, prefix := range []string{"", "u", "us", "user:", "Bearer "} {
+			for _, suffix := range []string{"", "\n", ":x", "@host"} {
+				for name, enc := range encodings {
+					encoded := enc.EncodeToString([]byte(prefix + secret + suffix))
+					// Characters carrying only bits of the secret.
+					start := (len(prefix)*8 + 5) / 6
+					end := (len(prefix) + len(secret)) * 8 / 6
+					core := encoded[start:end]
+					for _, stride := range []int{1, 7, 4096} {
+						got := redactChunked(t, secret, "Authorization: Basic "+encoded+"\n", stride)
+						if strings.Contains(got, core) || !strings.Contains(got, "[REDACTED:K]") {
+							t.Errorf("%s prefix=%q suffix=%q secret=%q stride=%d leaked: %q", name, prefix, suffix, secret, stride, got)
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestRedact_MultilineSecretLines(t *testing.T) {
+	const secret = "-----BEGIN FAKE KEY-----\nTUlJRmFrZUxpbmVPbmU\r\n  TUlJRmFrZUxpbmVUd28\nshort\n-----END FAKE KEY-----\n"
+	for _, tc := range []struct{ name, input, want string }{
+		{"whole value is one token", "a " + secret + "z", "a [REDACTED:K]z"},
+		{"single line", "x TUlJRmFrZUxpbmVPbmU y", "x [REDACTED:K] y"},
+		{"reindented", "    TUlJRmFrZUxpbmVPbmU\n    TUlJRmFrZUxpbmVUd28\n", "    [REDACTED:K]\n    [REDACTED:K]\n"},
+		{"json escaped newlines", `{"k":"TUlJRmFrZUxpbmVPbmU\r\n  TUlJRmFrZUxpbmVUd28\n"}`, `{"k":"[REDACTED:K]\r\n  [REDACTED:K]\n"}`},
+		{"truncated value", "-----BEGIN FAKE KEY-----\nTUlJRmFrZUxpbmVPbmU\r\ncut", "[REDACTED:K]\n[REDACTED:K]\r\ncut"},
+		{"short line stays readable", "a short word", "a short word"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for stride := 1; stride <= len(tc.input); stride++ {
+				if got := redactChunked(t, secret, tc.input, stride); got != tc.want {
+					t.Fatalf("stride=%d got %q, want %q", stride, got, tc.want)
+				}
+			}
+		})
+	}
+}
+
+// A complete short match must not be released while a longer secret that
+// starts at the same byte can still complete in the next write.
+func TestRedact_LongerSecretSplitAfterShorterMatch(t *testing.T) {
+	var buf bytes.Buffer
+	rw := NewRedactingWriter(&buf, []NamedSecret{
+		{Name: "short", Value: []byte("ABC")},
+		{Name: "long", Value: []byte("ABCDEF")},
+	})
+	rw.Write([]byte("x ABC"))
+	rw.Write([]byte("DEF y"))
+	rw.Flush()
+	if got := buf.String(); got != "x [REDACTED:long] y" {
+		t.Errorf("got %q", got)
+	}
+}
+
 // TestEncodedSecretForms_NoDuplicates locks that the de-dup path in
 // NewRedactingWriter eats coincidentally-equal forms (e.g. an input
 // where base64-std and base64-url happen to render identically because
@@ -619,6 +701,8 @@ func FuzzRedactEncodedChunkBoundaries(f *testing.F) {
 			seed = seed[:64]
 		}
 		raw := append([]byte("fake-"), hex.AppendEncode(nil, seed)...)
+		raw = append(raw, "\nline-"...)
+		raw = hex.AppendEncode(raw, seed)
 		forms := encodedSecretForms(raw)
 		input := bytes.Join(forms, []byte("|"))
 		var output bytes.Buffer

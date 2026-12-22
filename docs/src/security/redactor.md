@@ -15,8 +15,10 @@ sink.
 ## Split writes
 
 A subprocess can print a secret one byte at a time, or split it across two `Write`
-calls. `RedactingWriter` keeps a holdover of `maxSecretLen - 1` bytes between writes,
-so a value that straddles a write boundary is still matched.
+calls. `RedactingWriter` holds back any output tail that could be the start of a
+registered form, so a value that straddles a write boundary is still matched. The tail
+is held even when a shorter form already matches there, because the longer one may
+complete in the next write.
 
 ## Overlapping secrets
 
@@ -25,6 +27,7 @@ prints `ABCD`), both are redacted, producing `[REDACTED:S1][REDACTED:S2]`. `scan
 uses two cursors: `i` advances one byte per iteration so every position is tested as a
 possible secret start, and `emitUpTo` tracks how far the current match extends, so
 bytes inside a match that do not begin a new secret are suppressed rather than emitted.
+A form fully inside a match of the same secret adds no second token.
 
 ## Encoded forms
 
@@ -36,7 +39,9 @@ all mapped to the same `[REDACTED:NAME]` token:
 | --- | --- |
 | Raw bytes | the value itself |
 | Base64 | standard and URL-safe, padded and unpadded |
+| Base64 inside a larger message | the characters determined by the value alone, at each of the 3 byte offsets (HTTP Basic `user:secret`, `echo "$K" \| base64`) |
 | Hex | lower- and upper-case |
+| Lines of a multiline value | each line, without surrounding whitespace (indented, escaped, or truncated PEM output) |
 
 Stdout and stderr share one prepared, immutable set of forms through
 `NewRedactingWriterPair`; the last writer to call `Destroy` wipes the shared bytes.
@@ -44,6 +49,12 @@ Each writer owns its streaming state independently. Identical forms register onc
 not register twice. Secrets shorter than 4 bytes (`encodingMinRawLen`) skip the encoded
 forms, because their short encoded outputs match innocuous log text too often; the raw
 form still registers.
+
+The last two groups cover only part of a value, so they need at least 8 characters
+(`fragmentMinLen`) to avoid matching ordinary words. Shorter lines of a multiline value
+are redacted only as part of the whole value. When base64 surrounds the value with other
+bytes, the character at each edge mixes both and stays visible, exposing at most 4 bits
+per edge. Base64 wrapped across lines (GNU `base64` wraps at 76 columns) is not matched.
 
 URL percent-encoding and JSON-string escaping are not registered, since both are no-ops
 for typical alphanumeric API keys. Ciphers (rot13, XOR, base32) and entropy heuristics
