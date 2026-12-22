@@ -19,8 +19,10 @@ calls. `RedactingWriter` holds back any output tail that could be the start of a
 registered form, so a value that straddles a write boundary is still matched. The tail
 is held even when a shorter form already matches there, because the longer one may
 complete in the next write. `RedactingWriter` remembers how far each candidate matched
-and resumes from there, so printing a large secret in many small writes costs time
-proportional to its size.
+and resumes from there, so the number of writes used to print a large secret does not
+multiply the cost. A value that repeats itself, such as thousands of identical
+characters, is still compared again from each position, which takes time quadratic in
+its size: about 15 seconds for 64 KiB printed as wrapped base64.
 
 Encoded forms also continue across line breaks (see [Encoded forms](#encoded-forms)), so
 the last characters of almost any line could be the start of one. Holding them would

@@ -910,7 +910,7 @@ func BenchmarkRedactingWriter(b *testing.B) {
 
 // BenchmarkRedactingWriterLargeSecret prints the largest storable value in small
 // writes, which keeps one long partial match pending. Time per byte must not
-// depend on the size.
+// depend on the size for a value that does not repeat itself, as here.
 func BenchmarkRedactingWriterLargeSecret(b *testing.B) {
 	for _, size := range []int{4 << 10, 16 << 10, maxSecretSize} {
 		value := sequenceText(size)
