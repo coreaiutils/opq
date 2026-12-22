@@ -21,8 +21,10 @@ is held even when a shorter form already matches there, because the longer one m
 complete in the next write. `RedactingWriter` remembers how far each candidate matched
 and resumes from there, so the number of writes used to print a large secret does not
 multiply the cost. A value that repeats itself, such as thousands of identical
-characters, is still compared again from each position, which takes time quadratic in
-its size: about 15 seconds for 64 KiB printed as wrapped base64.
+characters, matches again from many positions of its own output. There the redactor uses
+the repetitions inside the value (the Z algorithm) instead of comparing the same output
+again, so the time stays proportional to the output. This needs a table of 4 bytes per
+byte of each form, built only when such a match occurs.
 
 Encoded forms also continue across line breaks (see [Encoded forms](#encoded-forms)), so
 the last characters of almost any line could be the start of one. Holding them would

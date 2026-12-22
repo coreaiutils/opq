@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // flakyWriter fails the first Write call, then forwards subsequent writes
@@ -726,6 +728,78 @@ func TestRedact_LargeSecretByteByByte(t *testing.T) {
 	}
 }
 
+// A repetitive value matches again from every position of its own output.
+// Comparing all of it from each one takes at least 15 seconds here.
+func TestRedact_LargeRepetitiveSecret(t *testing.T) {
+	for _, unit := range []string{"a", "abcdefg"} {
+		value := strings.Repeat(unit, maxSecretSize/len(unit))
+		wrapped := wrapText(base64.StdEncoding.EncodeToString([]byte(value)), "\n", 76)
+		cut := value[:len(value)-1] + "#" // Diverges at the last byte.
+		start := time.Now()
+		for _, stride := range []int{64, len(wrapped)} {
+			if got := redactChunked(t, value, wrapped, stride); !strings.HasPrefix(got, "[REDACTED:K]") || len(got) > 200 {
+				t.Errorf("unit=%q stride=%d: got %d bytes starting with %.80q", unit, stride, len(got), got)
+			}
+			if got := redactChunked(t, value, cut, stride); got != cut {
+				t.Errorf("unit=%q stride=%d: changed output that is not the secret", unit, stride)
+			}
+		}
+		if elapsed := time.Since(start); elapsed > 5*time.Second {
+			t.Errorf("unit=%q took %v", unit, elapsed)
+		}
+	}
+}
+
+// What an overlap proves must equal what comparing the output again finds.
+func TestRedact_OverlapEqualsFullComparison(t *testing.T) {
+	rng := rand.New(rand.NewPCG(1, 2))
+	resumed := 0
+	for range 3000 {
+		unit := make([]byte, 1+rng.IntN(6))
+		for i := range unit {
+			unit[i] = "aab"[rng.IntN(3)]
+		}
+		value := bytes.Repeat(unit, (overlapMinLen+rng.IntN(100))/len(unit)+1)
+		secret := &redactSecret{name: "K", value: value, wrapped: rng.IntN(2) == 0}
+		var text []byte
+		for len(text) < 600 {
+			text = append(text, value[:rng.IntN(len(value)+1)]...)
+			if rng.IntN(3) == 0 {
+				text = append(text, "ab\n"[rng.IntN(3)])
+			}
+		}
+		if secret.wrapped {
+			text = []byte(wrapText(string(text), []string{"\n", "\r\n"}[rng.IntN(2)], 5+rng.IntN(80)))
+		}
+		r := &RedactingWriter{}
+		for at, c := range text {
+			if c == value[0] {
+				want := pendingForm{secret: secret}
+				wantAlive := want.advance(text[at:])
+				got := pendingForm{secret: secret}
+				gotAlive := true
+				if r.overlapEnd > at {
+					gotAlive = r.resumeOverlap(&got, text, at)
+				}
+				if got.matched > 0 || !gotAlive {
+					resumed++
+				}
+				gotAlive = gotAlive && got.advance(text[at:])
+				if gotAlive != wantAlive || (wantAlive && got != want) {
+					t.Fatalf("at=%d value=%q text=%q: got %v %d/%d, want %v %d/%d", at, value, text,
+						gotAlive, got.matched, got.pos, wantAlive, want.matched, want.pos)
+				}
+				if got.matched >= overlapMinLen {
+					r.recordOverlap(got, text, at)
+				}
+			}
+		}
+	}
+	if resumed == 0 {
+		t.Fatal("no comparison was resumed from an overlap")
+	}
+}
+
 // Only single line breaks are skipped, so blank output cannot grow the holdover.
 func TestRedact_BlankLinesDoNotAccumulate(t *testing.T) {
 	var buf bytes.Buffer
@@ -910,16 +984,17 @@ func BenchmarkRedactingWriter(b *testing.B) {
 
 // BenchmarkRedactingWriterLargeSecret prints the largest storable value in small
 // writes, which keeps one long partial match pending. Time per byte must not
-// depend on the size for a value that does not repeat itself, as here.
+// depend on the size, even for a value that repeats itself.
 func BenchmarkRedactingWriterLargeSecret(b *testing.B) {
 	for _, size := range []int{4 << 10, 16 << 10, maxSecretSize} {
-		value := sequenceText(size)
-		for _, form := range []struct{ name, text string }{
-			{"raw", value},
-			{"wrapped", wrapText(base64.StdEncoding.EncodeToString([]byte(value)), "\n", 76)},
+		value, repeated := sequenceText(size), strings.Repeat("a", size)
+		for _, form := range []struct{ name, value, text string }{
+			{"raw", value, value},
+			{"wrapped", value, wrapText(base64.StdEncoding.EncodeToString([]byte(value)), "\n", 76)},
+			{"repetitive", repeated, wrapText(base64.StdEncoding.EncodeToString([]byte(repeated)), "\n", 76)},
 		} {
 			b.Run(fmt.Sprintf("%s/%dKiB", form.name, size>>10), func(b *testing.B) {
-				rw := NewRedactingWriter(io.Discard, []NamedSecret{{Name: "K", Value: []byte(value)}})
+				rw := NewRedactingWriter(io.Discard, []NamedSecret{{Name: "K", Value: []byte(form.value)}})
 				defer rw.Destroy()
 				b.SetBytes(int64(len(form.text)))
 				for b.Loop() {

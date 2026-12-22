@@ -3,8 +3,10 @@ package main
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"io"
+	"math/bits"
 	"sync"
 	"sync/atomic"
 
@@ -27,6 +29,12 @@ type RedactingWriter struct {
 	released    int // leading holdover bytes already sent downstream
 	held        heldMatch
 	forms       []pendingForm // scratch for scan
+	offset      int           // bytes of the stream before holdover
+	breaks      int           // line break bytes among them, up to a constant
+	countedTo   int           // offset in work up to which scan counted line breaks
+	counted     int           // breaks up to countedTo
+	overlaps    map[*redactSecret]*overlap
+	overlapEnd  int // furthest end in overlaps
 	out         []byte
 	candidates  [256][]redactSecret
 	patternRefs *atomic.Int32
@@ -66,13 +74,10 @@ type pendingForm struct {
 func (f *pendingForm) advance(b []byte) bool {
 	value := f.secret.value
 	if !f.secret.wrapped {
-		n := min(len(b)-f.pos, len(value)-f.matched)
-		if !bytes.Equal(b[f.pos:f.pos+n], value[f.matched:f.matched+n]) {
-			return false
-		}
+		n := commonPrefixLen(b[f.pos:], value[f.matched:])
 		f.matched += n
 		f.pos += n
-		return true
+		return f.pos == len(b) || f.matched == len(value)
 	}
 	for f.matched < len(value) {
 		next := f.pos
@@ -98,6 +103,120 @@ func (f *pendingForm) advance(b []byte) bool {
 		f.pos = next + 1
 	}
 	return true
+}
+
+func commonPrefixLen(a, b []byte) int {
+	n := min(len(a), len(b))
+	a, b = a[:n], b[:n]
+	i := 0
+	for ; i+8 <= n; i += 8 {
+		if diff := binary.LittleEndian.Uint64(a[i:]) ^ binary.LittleEndian.Uint64(b[i:]); diff != 0 {
+			return i + bits.TrailingZeros64(diff)/8
+		}
+	}
+	for i < n && a[i] == b[i] {
+		i++
+	}
+	return i
+}
+
+// overlapMinLen is the match length from which an overlap is worth recording.
+// Shorter matches are cheap to compare again.
+const overlapMinLen = 64
+
+// overlap is the match of one form that reaches furthest into the output. A value
+// that repeats itself matches again from many positions inside that match.
+// Comparing the same output from each one would be quadratic in the value's size.
+type overlap struct {
+	start   int // offset in the stream
+	breaks  int // breaksBefore start
+	end     int
+	matched int // bytes of the form, line breaks excluded
+	// repeats[i] is how many bytes from i on repeat the beginning of the form.
+	// It is built when a second long match starts inside the first, so ordinary
+	// values never need it.
+	repeats []int32
+}
+
+// resumeOverlap fills f, which starts at work[i], with what an overlap already
+// proves. It reports false if f diverges before the end of that overlap.
+func (r *RedactingWriter) resumeOverlap(f *pendingForm, work []byte, i int) bool {
+	o, at := r.overlaps[f.secret], r.offset+i
+	if o == nil || o.repeats == nil || at <= o.start || at >= o.end {
+		return true
+	}
+	skipped := at - o.start
+	if f.secret.wrapped {
+		skipped -= r.breaksBefore(work, i) - o.breaks
+	}
+	known := o.matched - skipped
+	if int(o.repeats[skipped]) < known {
+		return false
+	}
+	f.matched, f.pos = known, o.end-at
+	return true
+}
+
+// recordOverlap remembers f, which starts at work[i], if it reaches further than
+// the previous matches of the same form.
+func (r *RedactingWriter) recordOverlap(f pendingForm, work []byte, i int) {
+	o, at := r.overlaps[f.secret], r.offset+i
+	if o == nil {
+		o = &overlap{}
+		if r.overlaps == nil {
+			r.overlaps = make(map[*redactSecret]*overlap)
+		}
+		r.overlaps[f.secret] = o
+	}
+	if o.repeats == nil && at > o.start && at < o.end {
+		o.repeats = prefixRepeats(f.secret.value)
+	}
+	if end := at + f.pos; end > o.end {
+		o.start, o.breaks, o.end, o.matched = at, r.breaksBefore(work, i), end, f.matched
+		r.overlapEnd = max(r.overlapEnd, end)
+	}
+}
+
+// breaksBefore counts the line break bytes before work[i], from an arbitrary
+// origin. Within one scan, i must not decrease. Few positions need the count, so
+// scan does not keep it for every byte.
+func (r *RedactingWriter) breaksBefore(work []byte, i int) int {
+	r.counted += countBreaks(work[r.countedTo:i])
+	r.countedTo = i
+	return r.counted
+}
+
+// consume moves the start of the holdover to work[n].
+func (r *RedactingWriter) consume(work []byte, n int) {
+	r.offset += n
+	// The count only measures distances inside an overlap.
+	if r.overlapEnd > r.offset {
+		r.breaks += countBreaks(work[:n])
+	}
+	r.countedTo, r.counted = 0, r.breaks
+}
+
+func countBreaks(b []byte) int {
+	return bytes.Count(b, []byte{'\n'}) + bytes.Count(b, []byte{'\r'})
+}
+
+// prefixRepeats returns, for each index of value, how many bytes from there on
+// repeat its beginning (the Z function), in linear time.
+func prefixRepeats(value []byte) []int32 {
+	repeats := make([]int32, len(value))
+	start, end := 0, 0 // the repetition that reaches furthest
+	for i := 1; i < len(value); i++ {
+		n := 0
+		if i < end {
+			n = min(end-i, int(repeats[i-start]))
+		}
+		if i+n >= end {
+			n += commonPrefixLen(value[i+n:], value[n:])
+			start, end = i, i+n
+		}
+		repeats[i] = int32(n)
+	}
+	return repeats
 }
 
 // formMatch is the longest complete form at one position.
@@ -357,6 +476,7 @@ func (r *RedactingWriter) Destroy() {
 	r.released = 0
 	r.held = heldMatch{}
 	r.forms = nil
+	r.overlaps = nil
 }
 
 // scan walks work byte-by-byte, emitting [REDACTED:NAME] for the longest secret
@@ -401,6 +521,9 @@ func (r *RedactingWriter) scan(work []byte, finalize bool) (out []byte, keepFrom
 					continue
 				}
 				forms = append(forms, pendingForm{secret: s})
+				if r.overlapEnd > r.offset+i && !r.resumeOverlap(&forms[len(forms)-1], work, i) {
+					forms = forms[:len(forms)-1]
+				}
 			}
 			if len(forms) == 0 {
 				if i >= emitUpTo {
@@ -413,8 +536,12 @@ func (r *RedactingWriter) scan(work []byte, finalize bool) (out []byte, keepFrom
 		pendingChars := 0
 		pendingLine := true // every pending form allows releasing a line
 		for _, f := range forms {
+			alive := f.advance(rest)
+			if f.matched >= overlapMinLen {
+				r.recordOverlap(f, work, i)
+			}
 			switch {
-			case !f.advance(rest):
+			case !alive:
 			case f.matched < len(f.secret.value):
 				pending = append(pending, f)
 				pendingChars = max(pendingChars, f.matched)
@@ -433,6 +560,7 @@ func (r *RedactingWriter) scan(work []byte, finalize bool) (out []byte, keepFrom
 				r.forms = r.held.forms
 				r.held = heldMatch{at: i - keepFrom, best: best, forms: pending}
 				r.released = max(emitUpTo, i) - keepFrom
+				r.consume(work, keepFrom)
 				r.out = out
 				return out, keepFrom
 			}
@@ -455,6 +583,7 @@ func (r *RedactingWriter) scan(work []byte, finalize bool) (out []byte, keepFrom
 	r.forms = forms
 	r.held.forms = r.held.forms[:0]
 	r.released = len(work) - keepFrom
+	r.consume(work, keepFrom)
 	r.out = out
 	return out, keepFrom
 }
