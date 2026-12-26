@@ -1337,3 +1337,53 @@ func TestAuditContext_CancellationPreservesStorageWarning(t *testing.T) {
 		t.Fatal("expected cancellation consumed warning for real audit storage errors")
 	}
 }
+
+func TestEnsureAuditLockFile_ReopensOnPathChangeAndReplacement(t *testing.T) {
+	dir1 := withAuditTmpDir(t)
+	auditMu.Lock()
+	defer auditMu.Unlock()
+
+	f1, err := ensureAuditLockFileLocked()
+	if err != nil {
+		t.Fatalf("initial lock open: %v", err)
+	}
+	st1, err := f1.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// External unlink + recreate on the same path must reopen to the new inode.
+	lock1 := filepath.Join(dir1, "opq", auditLockFileName)
+	if err := os.Remove(lock1); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(lock1, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f2, err := ensureAuditLockFileLocked()
+	if err != nil {
+		t.Fatalf("reopen after replacement: %v", err)
+	}
+	st2, err := f2.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if os.SameFile(st1, st2) {
+		t.Fatal("expected auditLockFile to reopen after lock file replacement")
+	}
+
+	// In-process XDG_STATE_HOME change must reopen to the new directory.
+	dir2 := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", dir2)
+	f3, err := ensureAuditLockFileLocked()
+	if err != nil {
+		t.Fatalf("reopen after XDG_STATE_HOME change: %v", err)
+	}
+	st3, err := f3.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if os.SameFile(st2, st3) {
+		t.Fatal("expected auditLockFile to reopen after XDG_STATE_HOME change")
+	}
+}
