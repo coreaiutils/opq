@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"sort"
 	"strings"
 	"syscall"
 	"time"
@@ -690,28 +689,17 @@ func doctorCheckMetadata(ctx context.Context, backend Backend, keys []string, po
 		defer unlock()
 	}
 
-	seen := make(map[string]bool, len(keys))
-	var names []string
-	add := func(n string) {
-		if !seen[n] {
-			seen[n] = true
-			names = append(names, n)
-		}
-	}
-	for _, k := range keys {
-		if name, ok := secretNameFromMetaKey(k); ok {
-			add(name)
-		} else {
-			add(k)
-		}
-	}
-	sort.Strings(names)
+	names, hasMeta := collectLogicalAndMetaKeys(keys)
 
 	var counts doctorMetaCounts
 	counts.Total = len(names)
 	for _, n := range names {
 		// loadMeta only ever reads "meta/<n>", never the secret value key.
-		m, err := loadMeta(ctx, backend, n)
+		var m *SecretMeta
+		var err error
+		if hasMeta[n] {
+			m, err = loadMeta(ctx, backend, n)
+		}
 		switch {
 		case err != nil:
 			counts.MetaError++

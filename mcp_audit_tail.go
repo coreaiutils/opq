@@ -88,11 +88,15 @@ func handleAuditTail(ctx context.Context, _ *mcp.CallToolRequest, input auditTai
 	// design promises).
 	filtered := make([]string, 0, len(lines))
 	for _, line := range lines {
-		if out, ok := filterAuditLineForAI(line); ok {
-			filtered = append(filtered, out)
+		out, ev, ok := filterAuditLineForAIWithEvent(line)
+		if !ok {
+			continue
 		}
+		if nonce != "" && ev.Action == ActionAuditTail && ev.Nonce == nonce {
+			continue
+		}
+		filtered = append(filtered, out)
 	}
-	filtered = stripSelfAuditTailEntry(filtered, nonce)
 	// Return at most the requested n entries (last n after filter).
 	if len(filtered) > n {
 		filtered = filtered[len(filtered)-n:]

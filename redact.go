@@ -33,11 +33,13 @@ type RedactingWriter struct {
 	breaks      int           // line break bytes among them, up to a constant
 	countedTo   int           // offset in work up to which scan counted line breaks
 	counted     int           // breaks up to countedTo
-	overlaps    map[*redactSecret]*overlap
+	overlaps    []overlap
 	overlapEnd  int // furthest end in overlaps
 	out         []byte
-	candidates  [256][]redactSecret
-	patternRefs *atomic.Int32
+	candidates    [256][]redactSecret
+	secondMask    [256][4]uint64 // 2nd-byte presence bitset per first byte (L1-resident)
+	hasSingleByte [256]bool      // true if a 1-byte form starts with byte c
+	patternRefs   *atomic.Int32
 	// downTrunc, if set, lets Write short-circuit to pass-through once the
 	// downstream starts dropping bytes; otherwise a high-volume producer
 	// (`yes`) burns the whole timeout scanning bytes the cap will discard.
@@ -55,8 +57,10 @@ type truncatedReporter interface {
 }
 
 type redactSecret struct {
-	name  string
-	value []byte
+	id      int
+	name    string
+	value   []byte
+	prefix8 uint64 // first 8 bytes of unwrapped forms with len >= 8
 	// wrapped marks encoded text, which tools such as base64 and xxd break
 	// across lines at a column unrelated to the value.
 	wrapped bool
@@ -101,6 +105,10 @@ func (f *pendingForm) advance(b []byte) bool {
 		}
 		f.matched++
 		f.pos = next + 1
+		if n := commonPrefixLen(b[f.pos:], value[f.matched:]); n > 0 {
+			f.matched += n
+			f.pos += n
+		}
 	}
 	return true
 }
@@ -141,8 +149,11 @@ type overlap struct {
 // resumeOverlap fills f, which starts at work[i], with what an overlap already
 // proves. It reports false if f diverges before the end of that overlap.
 func (r *RedactingWriter) resumeOverlap(f *pendingForm, work []byte, i int) bool {
-	o, at := r.overlaps[f.secret], r.offset+i
-	if o == nil || o.repeats == nil || at <= o.start || at >= o.end {
+	if f.secret.id >= len(r.overlaps) {
+		return true
+	}
+	o, at := &r.overlaps[f.secret.id], r.offset+i
+	if o.repeats == nil || at <= o.start || at >= o.end {
 		return true
 	}
 	skipped := at - o.start
@@ -160,14 +171,13 @@ func (r *RedactingWriter) resumeOverlap(f *pendingForm, work []byte, i int) bool
 // recordOverlap remembers f, which starts at work[i], if it reaches further than
 // the previous matches of the same form.
 func (r *RedactingWriter) recordOverlap(f pendingForm, work []byte, i int) {
-	o, at := r.overlaps[f.secret], r.offset+i
-	if o == nil {
-		o = &overlap{}
-		if r.overlaps == nil {
-			r.overlaps = make(map[*redactSecret]*overlap)
-		}
-		r.overlaps[f.secret] = o
+	if f.secret.id >= len(r.overlaps) {
+		size := max(len(r.secrets), f.secret.id+1)
+		next := make([]overlap, size)
+		copy(next, r.overlaps)
+		r.overlaps = next
 	}
+	o, at := &r.overlaps[f.secret.id], r.offset+i
 	if o.repeats == nil && at > o.start && at < o.end {
 		o.repeats = prefixRepeats(f.secret.value)
 	}
@@ -181,6 +191,17 @@ func (r *RedactingWriter) recordOverlap(f pendingForm, work []byte, i int) {
 // origin. Within one scan, i must not decrease. Few positions need the count, so
 // scan does not keep it for every byte.
 func (r *RedactingWriter) breaksBefore(work []byte, i int) int {
+	if i == r.countedTo {
+		return r.counted
+	}
+	if i == r.countedTo+1 {
+		b := work[r.countedTo]
+		if b == '\n' || b == '\r' {
+			r.counted++
+		}
+		r.countedTo = i
+		return r.counted
+	}
 	r.counted += countBreaks(work[r.countedTo:i])
 	r.countedTo = i
 	return r.counted
@@ -197,6 +218,15 @@ func (r *RedactingWriter) consume(work []byte, n int) {
 }
 
 func countBreaks(b []byte) int {
+	if len(b) < 32 {
+		n := 0
+		for _, c := range b {
+			if c == '\n' || c == '\r' {
+				n++
+			}
+		}
+		return n
+	}
 	return bytes.Count(b, []byte{'\n'}) + bytes.Count(b, []byte{'\r'})
 }
 
@@ -276,6 +306,16 @@ func (r *RedactingWriter) register(entry redactSecret) {
 			return
 		}
 	}
+	entry.id = len(r.secrets)
+	if !entry.wrapped && len(entry.value) >= 8 {
+		entry.prefix8 = binary.LittleEndian.Uint64(entry.value)
+	}
+	if len(entry.value) == 1 {
+		r.hasSingleByte[first] = true
+	} else {
+		c1 := entry.value[1]
+		r.secondMask[first][c1>>6] |= 1 << (c1 & 63)
+	}
 	r.secrets = append(r.secrets, entry)
 	r.candidates[first] = append(r.candidates[first], entry)
 }
@@ -286,8 +326,14 @@ func (r *RedactingWriter) register(entry redactSecret) {
 func NewRedactingWriterPair(stdout, stderr io.Writer, secrets []NamedSecret) (*RedactingWriter, *RedactingWriter) {
 	first := NewRedactingWriter(stdout, secrets)
 	first.patternRefs.Add(1)
-	second := &RedactingWriter{w: stderr, secrets: first.secrets,
-		candidates: first.candidates, patternRefs: first.patternRefs}
+	second := &RedactingWriter{
+		w:             stderr,
+		secrets:       first.secrets,
+		candidates:    first.candidates,
+		secondMask:    first.secondMask,
+		hasSingleByte: first.hasSingleByte,
+		patternRefs:   first.patternRefs,
+	}
 	if tr, ok := stderr.(truncatedReporter); ok {
 		second.downTrunc = tr
 	}
@@ -464,11 +510,17 @@ func (r *RedactingWriter) Destroy() {
 		for i := range r.secrets {
 			memguard.WipeBytes(r.secrets[i].value)
 			r.secrets[i].value = nil
+			r.secrets[i].prefix8 = 0
+		}
+		for c := range r.candidates {
+			clear(r.candidates[c])
 		}
 	}
 	r.patternRefs = nil
 	r.secrets = nil
 	r.candidates = [256][]redactSecret{}
+	r.secondMask = [256][4]uint64{}
+	r.hasSingleByte = [256]bool{}
 	for _, scratch := range [][]byte{r.holdover, r.out} {
 		memguard.WipeBytes(scratch[:cap(scratch)])
 	}
@@ -476,8 +528,8 @@ func (r *RedactingWriter) Destroy() {
 	r.released = 0
 	r.held = heldMatch{}
 	r.forms = nil
-	for _, o := range r.overlaps {
-		clear(o.repeats)
+	for i := range r.overlaps {
+		clear(r.overlaps[i].repeats)
 	}
 	r.overlaps = nil
 }
@@ -506,35 +558,83 @@ func (r *RedactingWriter) scan(work []byte, finalize bool) (out []byte, keepFrom
 	keepFrom = len(work)
 	resume := len(r.held.forms) > 0
 	forms := r.forms
-	for i, c := range work {
-		// Find the longest exact match at position i, and the longest form that
-		// may still complete there.
-		rest := work[i:]
+	litStart := -1
+	heldAt := len(work)
+	if resume {
+		heldAt = r.held.at
+	}
+	for i := 0; i < len(work); i++ {
 		var best formMatch
-		if resume && i == r.held.at {
+		if i == heldAt {
 			best = r.held.best
 			forms, r.held.forms = r.held.forms, forms
+			heldAt = len(work)
 		} else {
+			c0 := work[i]
+			candidates := r.candidates[c0]
+			if len(candidates) == 0 {
+				start := i
+				limit := len(work)
+				if i < heldAt {
+					limit = heldAt
+				}
+				for i+1 < limit && len(r.candidates[work[i+1]]) == 0 {
+					i++
+				}
+				if i >= emitUpTo && litStart < 0 {
+					litStart = max(start, emitUpTo)
+				}
+				continue
+			}
+			// Fast 2-byte L1 bitset reject: skips walking the entire candidate
+			// slice when (c0, c1) cannot start any registered form.
+			checkC1 := i+1 < len(work) && work[i+1] != '\n' && work[i+1] != '\r'
+			var c1 byte
+			if checkC1 {
+				c1 = work[i+1]
+				if !r.hasSingleByte[c0] && r.secondMask[c0][c1>>6]&(1<<(c1&63)) == 0 {
+					if i >= emitUpTo && litStart < 0 {
+						litStart = i
+					}
+					continue
+				}
+			}
+			// Find the longest exact match at position i, and the longest form that
+			// may still complete there.
 			forms = forms[:0]
-			candidates := r.candidates[c]
+			has8 := i+8 <= len(work)
+			var w8 uint64
+			if has8 {
+				w8 = binary.LittleEndian.Uint64(work[i:])
+			}
+			checkOverlap := r.overlapEnd > r.offset+i
 			for j := range candidates {
 				s := &candidates[j]
-				// Most candidates diverge at the second byte; skip the full comparison.
-				if len(rest) > 1 && len(s.value) > 1 && rest[1] != s.value[1] && rest[1] != '\n' && rest[1] != '\r' {
+				// Most candidates diverge at the second byte; unwrapped forms
+				// with len >= 8 reject in one 64-bit compare.
+				if checkC1 && len(s.value) > 1 && c1 != s.value[1] {
+					continue
+				}
+				if has8 && !s.wrapped && len(s.value) >= 8 && w8 != s.prefix8 {
 					continue
 				}
 				forms = append(forms, pendingForm{secret: s})
-				if r.overlapEnd > r.offset+i && !r.resumeOverlap(&forms[len(forms)-1], work, i) {
+				if checkOverlap && !r.resumeOverlap(&forms[len(forms)-1], work, i) {
 					forms = forms[:len(forms)-1]
 				}
 			}
 			if len(forms) == 0 {
-				if i >= emitUpTo {
-					out = appendRedactionOutput(out, work[i:i+1])
+				if i >= emitUpTo && litStart < 0 {
+					litStart = i
 				}
 				continue
 			}
 		}
+		if litStart >= 0 {
+			out = appendRedactionOutput(out, work[litStart:i])
+			litStart = -1
+		}
+		rest := work[i:]
 		pending := forms[:0]
 		pendingChars := 0
 		pendingLine := true // every pending form allows releasing a line
@@ -548,7 +648,12 @@ func (r *RedactingWriter) scan(work []byte, finalize bool) (out []byte, keepFrom
 			case f.matched < len(f.secret.value):
 				pending = append(pending, f)
 				pendingChars = max(pendingChars, f.matched)
-				if f.matched < fragmentMinLen {
+				if len(f.secret.value) <= fragmentMinLen {
+					// Short encoded forms (e.g. 6-char RawStdEncoding of a 4-byte
+					// secret) must not release a partial line prefix, or almost
+					// the entire secret leaks before the closing chunk arrives.
+					pendingLine = false
+				} else if f.matched < fragmentMinLen {
 					pendingLine = pendingLine && len(rest) > f.matched // crosses a line break
 				} else {
 					pendingLine = pendingLine && len(rest) > f.pos // stops at a line end
@@ -582,6 +687,9 @@ func (r *RedactingWriter) scan(work []byte, finalize bool) (out []byte, keepFrom
 		if i >= emitUpTo {
 			out = appendRedactionOutput(out, work[i:i+1])
 		}
+	}
+	if litStart >= 0 {
+		out = appendRedactionOutput(out, work[litStart:])
 	}
 	r.forms = forms
 	r.held.forms = r.held.forms[:0]

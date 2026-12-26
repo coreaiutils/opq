@@ -116,12 +116,18 @@ func inspectExistingSecret(ctx context.Context, backend Backend, name string) (e
 		return existingSecretState{}, err
 	}
 	defer unlock()
+	return inspectExistingSecretLocked(ctx, backend, name)
+}
 
+func inspectExistingSecretLocked(ctx context.Context, backend Backend, name string) (existingSecretState, error) {
 	keys, err := backend.List(ctx)
 	if err != nil {
 		return existingSecretState{}, err
 	}
 	hasKey := slices.Contains(keys, name)
+	if !slices.Contains(keys, metaKey(name)) {
+		return existingSecretState{hasKey: hasKey}, nil
+	}
 	meta, metaErr := loadMeta(ctx, backend, name)
 	return existingSecretState{
 		hasKey:  hasKey,
@@ -252,7 +258,7 @@ func (c *SetCmd) runWith(
 	}
 
 	checkNow := nowFn().UTC()
-	keptExpiresAt, err := checkSetPreconditions(c.Name, existing, checkNow, c.NoClobber, c.KeepTTL)
+	_, err = checkSetPreconditions(c.Name, existing, checkNow, c.NoClobber, c.KeepTTL)
 	if err != nil {
 		return err
 	}
@@ -310,7 +316,6 @@ func (c *SetCmd) runWith(
 				copy(cp, trimmed)
 				// NewBufferFromBytes moves cp into a locked buffer and wipes cp.
 				newBuf, berr := NewBufferFromBytes(cp)
-				memguard.WipeBytes(cp)
 				value.Destroy()
 				if berr != nil {
 					return fmt.Errorf("buffer: %w", berr)
@@ -324,34 +329,8 @@ func (c *SetCmd) runWith(
 	defer value.Destroy()
 
 	now := nowFn().UTC()
-	if stdinIsTTY && (c.NoClobber || c.KeepTTL) {
-		// Re-check preconditions after an interactive prompt in case the secret
-		// was created or its TTL lapsed while waiting for user input.
-		latest, err := inspectExistingSecret(ctx, backend, c.Name)
-		if err != nil {
-			return err
-		}
-		keptExpiresAt, err = checkSetPreconditions(c.Name, latest, now, c.NoClobber, c.KeepTTL)
-		if err != nil {
-			return err
-		}
-	}
-
-	var expiresAt time.Time
-	var meta *SecretMeta
-	switch {
-	case c.KeepTTL:
-		if !now.Before(keptExpiresAt) {
-			return fmt.Errorf("cannot use --keep-ttl: secret %q has already expired (%s); pass --ttl to set a new TTL", c.Name, uiFormatUTC(keptExpiresAt))
-		}
-		expiresAt = keptExpiresAt
-		meta = &SecretMeta{V: secretMetaVersion, CreatedAt: now, ExpiresAt: expiresAt}
-	case ttl > 0:
-		expiresAt = now.Add(ttl)
-		meta = &SecretMeta{V: secretMetaVersion, CreatedAt: now, ExpiresAt: expiresAt}
-	}
-
-	if err := storeSecret(ctx, backend, c.Name, value, meta); err != nil {
+	expiresAt, err := storeSecretChecked(ctx, backend, c.Name, value, ttl, now, c.NoClobber, c.KeepTTL)
+	if err != nil {
 		_ = AppendAudit(AuditEvent{Action: ActionDenied, SecretName: c.Name, Caller: callerTag(), Message: sanitizeBackendErr(err)})
 		return err
 	}
