@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"sort"
 	"time"
 )
 
@@ -31,83 +30,32 @@ func (c *PruneCmd) Run() error {
 	return c.runWith(ctx, backend, os.Stdout, os.Stderr, time.Now().UTC())
 }
 
-// pruneSecretIncludingRevoked checks and deletes an expired secret OR revoked
-// tombstone under a single policy lock, preserving the concurrency guarantee
-// that a concurrently re-set secret cannot be deleted using a prior
-// generation's metadata.
-func pruneSecretIncludingRevoked(ctx context.Context, backend Backend, name string, now time.Time, dryRun bool) (*SecretMeta, string, error) {
-	unlock, err := lockPolicy(ctx, !dryRun)
-	if err != nil {
-		return nil, "", err
-	}
-	defer unlock()
-
-	m, err := loadMeta(ctx, backend, name)
-	if err != nil {
-		return nil, "", err
-	}
-	if m != nil && m.Pending {
-		return nil, "", ErrSecretUpdatePending
-	}
-	reason := ""
-	switch {
-	case m.IsRevoked():
-		reason = "revoked"
-	case m.IsExpiredAt(now):
-		reason = "expired"
-	default:
-		return m, "", nil
-	}
-	if !dryRun {
-		if err := deleteSecretLocked(ctx, backend, name); err != nil {
-			return nil, "", err
-		}
-	}
-	return m, reason, nil
-}
-
 func (c *PruneCmd) runWith(ctx context.Context, backend Backend, stdout, stderr io.Writer, now time.Time) error {
 	keys, err := backend.List(ctx)
 	if err != nil {
 		return err
 	}
 
-	seen := map[string]bool{}
+	allNames, hasMeta := collectLogicalAndMetaKeys(keys)
 	var names []string
-	add := func(n string) {
-		if !seen[n] {
-			seen[n] = true
-			names = append(names, n)
-		}
-	}
-	for _, k := range keys {
-		if name, ok := secretNameFromMetaKey(k); ok {
-			if c.IncludeRevoked {
-				add(name)
+	if c.IncludeRevoked {
+		names = allNames
+	} else {
+		for _, k := range keys {
+			if !isMetaKey(k) {
+				names = append(names, k)
 			}
-			continue
 		}
-		add(k)
+		names = collectLogicalSecretNames(names)
 	}
-	sort.Strings(names)
 
 	pruned := 0
 	failed := 0
 	for _, n := range names {
-		var (
-			m      *SecretMeta
-			reason string
-			perr   error
-		)
-		if c.IncludeRevoked {
-			m, reason, perr = pruneSecretIncludingRevoked(ctx, backend, n, now, c.DryRun)
-		} else {
-			var expired bool
-			m, expired, perr = pruneSecret(ctx, backend, n, now, c.DryRun)
-			if expired {
-				reason = "expired"
-			}
+		if !hasMeta[n] {
+			continue
 		}
+		m, reason, perr := pruneSecretWithMode(ctx, backend, n, now, c.DryRun, c.IncludeRevoked)
 		if perr != nil {
 			fmt.Fprintf(stderr, "prune %s: %v\n", n, perr)
 			failed++

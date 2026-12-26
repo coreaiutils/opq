@@ -124,14 +124,7 @@ var blockedEnv = map[string]bool{
 	"OCAMLPATH":            true,
 	"CAML_LD_LIBRARY_PATH": true,
 
-	// Erlang / OTP: see also blockedPrefixes (ERL_*).
-	// ERL_FLAGS / ERL_AFLAGS / ERL_ZFLAGS are prepended/appended to every
-	// erl invocation (can pass -pa / -pz to add code paths). ERL_LIBS adds
-	// directories to the Erlang code-loading path.
-	"ERL_FLAGS":  true,
-	"ERL_LIBS":   true,
-	"ERL_AFLAGS": true,
-	"ERL_ZFLAGS": true,
+	// Erlang / OTP: covered by blockedPrefixes (ERL_*).
 
 	// Tcl: TCLLIBPATH is a list of directories prepended to auto_path;
 	// package require searches these before standard locations.
@@ -192,13 +185,11 @@ var blockedEnv = map[string]bool{
 	// VCS / SSH: GIT_SSH / GIT_SSH_COMMAND replace the SSH binary git uses,
 	// allowing arbitrary command execution on any git network operation.
 	// GIT_EXEC_PATH replaces git's internal subcommand directory (e.g.
-	// git-upload-pack). GIT_CONFIG_COUNT / GIT_CONFIG_KEY_* / GIT_CONFIG_VALUE_*
-	// inject arbitrary git config entries (Git 2.31+); see also GIT_CONFIG_
-	// prefix ban which covers unbounded KEY_N / VALUE_N suffixes.
-	"GIT_SSH":          true,
-	"GIT_SSH_COMMAND":  true,
-	"GIT_EXEC_PATH":    true,
-	"GIT_CONFIG_COUNT": true,
+	// git-upload-pack). GIT_CONFIG_* (including GIT_CONFIG_COUNT, KEY_N,
+	// VALUE_N) are covered by blockedPrefixes ("GIT_CONFIG_").
+	"GIT_SSH":         true,
+	"GIT_SSH_COMMAND": true,
+	"GIT_EXEC_PATH":   true,
 
 	// OpenSSL: OPENSSL_CONF points to a config file that can load arbitrary
 	// engine .so modules, a well-known RCE vector in OpenSSL deployments.

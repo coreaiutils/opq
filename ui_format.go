@@ -58,7 +58,6 @@ func (u uiStyler) red(s string) string     { return u.wrap("31", s) }
 func (u uiStyler) boldRed(s string) string { return u.wrap("1;31", s) }
 func (u uiStyler) yellow(s string) string  { return u.wrap("33", s) }
 func (u uiStyler) green(s string) string   { return u.wrap("32", s) }
-func (u uiStyler) cyan(s string) string    { return u.wrap("36", s) }
 
 // uiCell is a single table cell whose optional style function is applied
 // after text/tabwriter calculates column widths so ANSI escape codes never

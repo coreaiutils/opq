@@ -21,21 +21,30 @@ import (
 //
 // Returns ("", false) to drop the line entirely.
 func filterAuditLineForAI(line string) (string, bool) {
+	out, _, ok := filterAuditLineForAIWithEvent(line)
+	return out, ok
+}
+
+// filterAuditLineForAIWithEvent parses and filters one raw audit line in a
+// single JSON round-trip, returning the parsed event alongside the filtered
+// JSON so callers (handleAuditTail) can strip their self-entry without
+// unmarshaling the line a second time.
+func filterAuditLineForAIWithEvent(line string) (string, AuditEvent, bool) {
 	// Fast path: skip obviously empty lines.
 	if strings.TrimSpace(line) == "" {
-		return "", false
+		return "", AuditEvent{}, false
 	}
 
 	var ev AuditEvent
 	if err := json.Unmarshal([]byte(line), &ev); err != nil {
 		// Unparseable lines are dropped rather than forwarded; they could
 		// contain arbitrary bytes from a future or corrupt log format.
-		return "", false
+		return "", AuditEvent{}, false
 	}
 
 	// Only MCP-originated (caller="mcp") entries are visible to the AI.
 	if !strings.HasPrefix(ev.Caller, "mcp") {
-		return "", false
+		return "", AuditEvent{}, false
 	}
 
 	// The allowlist gate must cover EVERY action whose Message uses the
@@ -54,9 +63,9 @@ func filterAuditLineForAI(line string) (string, bool) {
 	out, err := json.Marshal(ev)
 	if err != nil {
 		// Should never happen with a valid AuditEvent, but be safe.
-		return "", false
+		return "", AuditEvent{}, false
 	}
-	return string(out), true
+	return string(out), ev, true
 }
 
 // aiAuditMessageAllowlist is the closed set of `key=value` tokens that may

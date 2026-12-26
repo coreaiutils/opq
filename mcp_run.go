@@ -252,7 +252,8 @@ func handleRunWithSecrets(ctx context.Context, _ *mcp.CallToolRequest, input run
 		envMappings = append(envMappings, envMapping{envName: envName, secretName: secretName})
 	}
 
-	if err := preflightExecutable(input.Command); err != nil {
+	resolvedCmd, err := resolveExecutable(input.Command)
+	if err != nil {
 		return auditExecResolutionErr(ctx, err, input.Command), runWithSecretsOutput{}, nil
 	}
 	if profile != SandboxNone {
@@ -261,7 +262,7 @@ func handleRunWithSecrets(ctx context.Context, _ *mcp.CallToolRequest, input run
 			return aiErr("sandbox_unavailable"), runWithSecretsOutput{}, nil
 		}
 	}
-	execCmd, execArgs, err := WrapCommand(profile, input.Command, input.Args)
+	execCmd, execArgs, err := WrapCommand(profile, resolvedCmd, input.Args)
 	if err != nil {
 		// Sanitize wrapper errors while preserving caller-fixable taxonomy.
 		return auditExecResolutionErr(ctx, err, input.Command), runWithSecretsOutput{}, nil

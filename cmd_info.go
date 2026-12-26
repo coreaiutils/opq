@@ -111,7 +111,11 @@ func runInfo(ctx context.Context, name string, asJSON bool, deps infoDeps) error
 	}
 
 	// Never call backend.Get(ctx, name). loadMeta only reads metaKey(name).
-	meta, metaErr := loadMeta(ctx, backend, name)
+	var meta *SecretMeta
+	var metaErr error
+	if hasMeta {
+		meta, metaErr = loadMeta(ctx, backend, name)
+	}
 	if !hasValue && meta == nil && metaErr == nil {
 		return fmt.Errorf("secret %q not found; run 'opq list' to see stored secrets", name)
 	}

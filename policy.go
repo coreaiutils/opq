@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -168,18 +169,30 @@ func resolveSecretLocked(ctx context.Context, backend Backend, name string, now,
 	return buf, meta, nil
 }
 
+var (
+	policyHomeOnce sync.Once
+	policyHomeVal  string
+	policyHomeErr  error
+)
+
 // policyHomeDir comes from the OS account database, never HOME/XDG_STATE_HOME.
 // Those environment variables can differ between clients of the same keyring and
-// must not create independent policy locks. Indirection is only for test fixtures.
+// must not create independent policy locks. Cached once per process because the
+// OS account home directory is stable. Indirection is only for test fixtures.
 var policyHomeDir = func() (string, error) {
-	account, err := user.LookupId(strconv.Itoa(os.Getuid()))
-	if err != nil {
-		return "", fmt.Errorf("resolve policy lock account: %w", err)
-	}
-	if !filepath.IsAbs(account.HomeDir) {
-		return "", errors.New("OS account has no absolute home directory")
-	}
-	return account.HomeDir, nil
+	policyHomeOnce.Do(func() {
+		account, err := user.LookupId(strconv.Itoa(os.Getuid()))
+		if err != nil {
+			policyHomeErr = fmt.Errorf("resolve policy lock account: %w", err)
+			return
+		}
+		if !filepath.IsAbs(account.HomeDir) {
+			policyHomeErr = errors.New("OS account has no absolute home directory")
+			return
+		}
+		policyHomeVal = account.HomeDir
+	})
+	return policyHomeVal, policyHomeErr
 }
 
 func policyLockDir() (string, error) {
@@ -242,21 +255,21 @@ func lockPolicy(ctx context.Context, exclusive bool) (func(), error) {
 	}
 }
 
-// storeSecret marks the item unavailable before replacing its value. A process
-// crash or backend failure between writes leaves the encrypted pending marker,
-// so no reader can mistake an incomplete update for a policy-free credential.
-func storeSecret(ctx context.Context, backend Backend, name string, value *Buffer, meta *SecretMeta) error {
-	unlock, err := lockPolicy(ctx, true)
-	if err != nil {
-		return err
-	}
-	defer unlock()
+func storeSecretLocked(ctx context.Context, backend Backend, name string, value *Buffer, meta *SecretMeta) error {
 	if err := storeMeta(ctx, backend, name, &SecretMeta{V: secretMetaVersion, Pending: true}); err != nil {
 		return fmt.Errorf("prepare secret update: %w", err)
 	}
 	if err := backend.Set(ctx, name, value); err != nil {
 		return fmt.Errorf("store secret (update remains blocked): %w", err)
 	}
+	if meta == nil {
+		return finishStoreMeta(ctx, backend, name, nil)
+	}
+	return finishStoreMeta(ctx, backend, name, meta)
+}
+
+func finishStoreMeta(ctx context.Context, backend Backend, name string, meta *SecretMeta) error {
+	var err error
 	if meta == nil {
 		err = deleteMeta(ctx, backend, name)
 	} else {
@@ -266,6 +279,63 @@ func storeSecret(ctx context.Context, backend Backend, name string, value *Buffe
 		return fmt.Errorf("finish secret update (reads remain blocked; retry set or delete): %w", err)
 	}
 	return nil
+}
+
+// storeSecret marks the item unavailable before replacing its value. A process
+// crash or backend failure between writes leaves the encrypted pending marker,
+// so no reader can mistake an incomplete update for a policy-free credential.
+func storeSecret(ctx context.Context, backend Backend, name string, value *Buffer, meta *SecretMeta) error {
+	unlock, err := lockPolicy(ctx, true)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	return storeSecretLocked(ctx, backend, name, value, meta)
+}
+
+// storeSecretChecked re-evaluates --no-clobber and --keep-ttl preconditions
+// under the same exclusive policy lock as the write, closing the TOCTOU window
+// between inspectExistingSecret and storeSecret.
+func storeSecretChecked(
+	ctx context.Context,
+	backend Backend,
+	name string,
+	value *Buffer,
+	ttl time.Duration,
+	now time.Time,
+	noClobber bool,
+	keepTTL bool,
+) (time.Time, error) {
+	unlock, err := lockPolicy(ctx, true)
+	if err != nil {
+		return time.Time{}, err
+	}
+	defer unlock()
+
+	var expiresAt time.Time
+	var meta *SecretMeta
+	if noClobber || keepTTL {
+		existing, err := inspectExistingSecretLocked(ctx, backend, name)
+		if err != nil {
+			return time.Time{}, err
+		}
+		keptExpiresAt, err := checkSetPreconditions(name, existing, now, noClobber, keepTTL)
+		if err != nil {
+			return time.Time{}, err
+		}
+		if keepTTL {
+			expiresAt = keptExpiresAt
+			meta = &SecretMeta{V: secretMetaVersion, CreatedAt: now, ExpiresAt: expiresAt}
+		}
+	}
+	if meta == nil && ttl > 0 {
+		expiresAt = now.Add(ttl)
+		meta = &SecretMeta{V: secretMetaVersion, CreatedAt: now, ExpiresAt: expiresAt}
+	}
+	if err := storeSecretLocked(ctx, backend, name, value, meta); err != nil {
+		return time.Time{}, err
+	}
+	return expiresAt, nil
 }
 
 func deleteSecretLocked(ctx context.Context, backend Backend, name string) error {
@@ -340,27 +410,66 @@ func revokeSecret(ctx context.Context, backend Backend, name string, now time.Ti
 // pruneSecret checks and deletes under the same lock, so a concurrently re-set
 // name cannot be deleted using the previous generation's expiry.
 func pruneSecret(ctx context.Context, backend Backend, name string, now time.Time, dryRun bool) (*SecretMeta, bool, error) {
+	m, reason, err := pruneSecretWithMode(ctx, backend, name, now, dryRun, false)
+	return m, reason == "expired", err
+}
+
+// pruneSecretWithMode checks and deletes an expired secret (and, when
+// includeRevoked is true, a revoked tombstone) under a single policy lock.
+func pruneSecretWithMode(ctx context.Context, backend Backend, name string, now time.Time, dryRun, includeRevoked bool) (*SecretMeta, string, error) {
 	unlock, err := lockPolicy(ctx, !dryRun)
 	if err != nil {
-		return nil, false, err
+		return nil, "", err
 	}
 	defer unlock()
 	m, err := loadMeta(ctx, backend, name)
 	if err != nil {
-		return nil, false, err
+		return nil, "", err
 	}
 	if m != nil && m.Pending {
-		return nil, false, ErrSecretUpdatePending
+		return nil, "", ErrSecretUpdatePending
 	}
-	if m.IsRevoked() || !m.IsExpiredAt(now) {
-		return m, false, nil
+	reason := ""
+	switch {
+	case m.IsRevoked():
+		if !includeRevoked {
+			return m, "", nil
+		}
+		reason = "revoked"
+	case m.IsExpiredAt(now):
+		reason = "expired"
+	default:
+		return m, "", nil
 	}
 	if !dryRun {
 		if err := deleteSecretLocked(ctx, backend, name); err != nil {
-			return nil, false, err
+			return nil, "", err
 		}
 	}
-	return m, true, nil
+	return m, reason, nil
+}
+
+// collectLogicalAndMetaKeys deduplicates and sorts logical secret names from a
+// raw backend keyspace containing both value keys ("foo") and companion policy
+// keys ("meta/foo"), and returns a set of names that actually have a meta/ key
+// so callers can skip unnecessary loadMeta GETs.
+func collectLogicalAndMetaKeys(keys []string) ([]string, map[string]bool) {
+	seen := make(map[string]bool, len(keys))
+	hasMeta := make(map[string]bool)
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
+		name := k
+		if base, ok := secretNameFromMetaKey(k); ok {
+			name = base
+			hasMeta[base] = true
+		}
+		if !seen[name] {
+			seen[name] = true
+			out = append(out, name)
+		}
+	}
+	slices.Sort(out)
+	return out, hasMeta
 }
 
 // filterVisibleSecretNames drops companion meta/ keys from a raw listing. The
@@ -381,20 +490,8 @@ func filterVisibleSecretNames(keys []string) []string {
 // raw backend keyspace containing both value keys ("foo") and companion policy
 // keys ("meta/foo", including revoked tombstones whose value key was wiped).
 func collectLogicalSecretNames(keys []string) []string {
-	seen := make(map[string]bool, len(keys))
-	out := make([]string, 0, len(keys))
-	for _, k := range keys {
-		name := k
-		if base, ok := secretNameFromMetaKey(k); ok {
-			name = base
-		}
-		if !seen[name] {
-			seen[name] = true
-			out = append(out, name)
-		}
-	}
-	slices.Sort(out)
-	return out
+	names, _ := collectLogicalAndMetaKeys(keys)
+	return names
 }
 
 // sanitizePolicyErr maps a resolveSecret error to a stable audit token,
@@ -440,7 +537,11 @@ func parseTTL(s string) (time.Duration, error) {
 			if ns >= float64(math.MaxInt64) {
 				return 0, fmt.Errorf("ttl %q is too large (max ~292 years)", s)
 			}
-			return time.Duration(ns), nil
+			d := time.Duration(ns)
+			if d <= 0 {
+				return 0, fmt.Errorf("ttl must be positive: %q", s)
+			}
+			return d, nil
 		}
 	}
 	d, err := time.ParseDuration(s)

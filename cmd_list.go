@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"sort"
 	"time"
 )
 
@@ -110,28 +109,17 @@ func (c *ListCmd) runWith(ctx context.Context, backend Backend, stdout, stderr i
 	// companion "meta/<name>" policy items. Build the display set: every real
 	// secret, plus any name that exists only as a tombstone (its value was
 	// wiped by `opq revoke` but the record survives).
-	seen := map[string]bool{}
-	var names []string
-	addName := func(n string) {
-		if !seen[n] {
-			seen[n] = true
-			names = append(names, n)
-		}
-	}
-	for _, k := range keys {
-		if name, ok := secretNameFromMetaKey(k); ok {
-			addName(name)
-		} else {
-			addName(k)
-		}
-	}
-	sort.Strings(names)
+	names, hasMeta := collectLogicalAndMetaKeys(keys)
 
 	allRows := make([]listRow, 0, len(names))
 	filtered := make([]listRow, 0, len(names))
 	for _, n := range names {
 		// NEVER read the secret value itself; only companion policy metadata.
-		m, merr := loadMeta(ctx, backend, n)
+		var m *SecretMeta
+		var merr error
+		if hasMeta[n] {
+			m, merr = loadMeta(ctx, backend, n)
+		}
 		row := classifyListRow(n, m, merr, now)
 		allRows = append(allRows, row)
 		if filter == "all" || row.category == filter {

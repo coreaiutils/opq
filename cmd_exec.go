@@ -132,7 +132,8 @@ func (c *ExecCmd) Run() error {
 	if err != nil {
 		return err
 	}
-	if err := preflightExecutable(c.Command[0]); err != nil {
+	resolvedCmd, err := resolveExecutable(c.Command[0])
+	if err != nil {
 		return err
 	}
 	if profile != SandboxNone {
@@ -140,7 +141,7 @@ func (c *ExecCmd) Run() error {
 			return fmt.Errorf("sandbox=%s requested but unavailable: %w", profile, err)
 		}
 	}
-	execCmd, execArgs, err := WrapCommand(profile, c.Command[0], c.Command[1:])
+	execCmd, execArgs, err := WrapCommand(profile, resolvedCmd, c.Command[1:])
 	if err != nil {
 		return fmt.Errorf("wrap command for sandbox: %w", err)
 	}
