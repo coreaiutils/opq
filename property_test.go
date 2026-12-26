@@ -562,11 +562,27 @@ func TestProperty_AuditFilterClosedAllowlist(t *testing.T) {
 			}
 		}
 	}
-	// Bare-token taxonomy actions must preserve their token for mcp callers.
+	// Bare-token taxonomy actions must preserve non-policy tokens for mcp
+	// callers, while collapsing policy-state tokens to "not_found" so
+	// audit_tail cannot undo the run_with_secrets response collapse (E-1).
 	deniedRaw := `{"ts":"2026-01-01T00:00:00Z","action":"denied","caller":"mcp","pid":1,"ppid":1,"msg":"env_blocked"}`
 	out, ok := filterAuditLineForAI(deniedRaw)
 	if !ok || !strings.Contains(out, `"env_blocked"`) {
 		t.Fatalf("expected denied bare token to survive, got ok=%v out=%s", ok, out)
+	}
+	for _, stateTok := range []string{"secret_revoked", "secret_expired", "not_found"} {
+		line := fmt.Sprintf(`{"ts":"2026-01-01T00:00:00Z","action":"denied","secret_name":"k","caller":"mcp","pid":1,"ppid":1,"msg":%q}`, stateTok)
+		got, ok := filterAuditLineForAI(line)
+		if !ok {
+			t.Fatalf("expected denied policy entry for %q to survive, got dropped", stateTok)
+		}
+		var ev AuditEvent
+		if err := json.Unmarshal([]byte(got), &ev); err != nil {
+			t.Fatalf("unmarshal filtered denied entry: %v", err)
+		}
+		if ev.Message != "not_found" {
+			t.Fatalf("policy-state token %q leaked as %q in AI audit view (want not_found)", stateTok, ev.Message)
+		}
 	}
 }
 

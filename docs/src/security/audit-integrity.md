@@ -70,11 +70,11 @@ or a new action to the `switch` statement (the coverage gate) in
 justification that the AI seeing it does not enable a side channel.
 
 Bare-token taxonomy actions (for example `denied` with `env_blocked`) intentionally bypass
-the allowlist because the allowlist drops any token without `=`. **Known gap (ESCALATED):**
-because `ActionDenied` bypasses the allowlist, `run_with_secrets` policy denials
-(`secret_revoked`, `secret_expired`, `not_found`, `backend_error` written by
-`sanitizePolicyErr`) are currently visible to the AI via `audit_tail`, exposing the state
-that the `run_with_secrets` response collapses to `not_found: <name>`.
+the allowlist because the allowlist drops any token without `=`. For `ActionDenied`,
+`filterAuditLineForAISkipNonce` additionally collapses the policy-state tokens
+`secret_revoked` and `secret_expired` to `not_found` in AI views so `audit_tail` matches
+the `run_with_secrets` response collapse (while `opq audit` retains the exact token for
+operators).
 
 ## audit_tail is itself audited
 

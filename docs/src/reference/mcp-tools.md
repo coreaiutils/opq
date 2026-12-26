@@ -118,11 +118,10 @@ Pre-resolution command lookup failures include `: <basename>` (for example
 `exec_not_found: jq`), while post-start failures return the bare token.
 
 Revoked, expired, and missing secrets all collapse to `not_found: <name>` in the
-`run_with_secrets` response, so the error response itself cannot be used as a
-policy-state oracle. `UPDATE-PENDING` secrets return `backend_error`. Note (known gap,
-ESCALATED): `ActionDenied` audit rows (`secret_revoked`, `secret_expired`, `not_found`,
-`backend_error`) currently bypass `filterAuditMessageForAI`, so they remain visible via
-`audit_tail`; see [Audit Log Integrity](../security/audit-integrity.md#the-ai-visible-allowlist).
+`run_with_secrets` response (and to `not_found` in `audit_tail`), so neither the error
+response nor `audit_tail` exposes revoked/expired state. `UPDATE-PENDING` secrets return
+`backend_error`. The operator-facing `audit.log` (`opq audit`) retains the exact
+`secret_revoked` / `secret_expired` token.
 
 Input-validation errors (a missing `command`, an invalid or denied env-var name, excess
 args/env count, or an incompatible `isolation`) are returned as opq's own literal
@@ -140,8 +139,8 @@ Returns recent audit entries. Over MCP the results are restricted to `caller="mc
 entries, and the `msg` field of `mcp_run`, `network_allowed`, and `set` lines passes
 through a closed allowlist where only `timed_out` survives (`raw_exit`, `elapsed_ms`,
 truncation flags, and `network_allowed` `command` basename / integer `args` count are
-stripped). **Known gap (ESCALATED):** `ActionDenied` bypasses that allowlist, so policy
-denial tokens from `run_with_secrets` remain visible via `audit_tail`; see
+stripped). For `ActionDenied`, policy-state tokens `secret_revoked` and `secret_expired`
+collapse to `not_found` in AI views to match `run_with_secrets`; see
 [Audit Log Integrity](../security/audit-integrity.md#the-ai-visible-allowlist). Command
 output, success, and observable request timing remain channels.
 

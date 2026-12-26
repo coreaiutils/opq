@@ -4,9 +4,14 @@
 review closing confirmed exploits. This appendix records that history so the reasoning
 behind each control is preserved.
 
-## Unreleased (`fix/v2.0.5-review-findings`)
+## v2.0.5 (current)
 
-Pending review-driven hardening on top of `v2.0.4`:
+Review-driven hardening, documentation sync, and closing the `audit_tail` policy-state
+oracle:
+
+- **Closed `audit_tail` policy-state oracle:** `filterAuditLineForAISkipNonce` now
+  collapses `ActionDenied` `secret_revoked` and `secret_expired` tokens to `not_found` in
+  AI views, matching `run_with_secrets` (operator `audit.log` retains the exact token).
 
 - **Redactor heap hygiene & short-form EOL rule:** Removed cached `prefix8` integer from
   `redactSecret` so slice growth cannot abandon unwiped prefix copies on the heap (8-byte
@@ -26,7 +31,7 @@ Pending review-driven hardening on top of `v2.0.4`:
 - **Prune value-key pass:** Default `opq prune` (without `--include-revoked`) collects
   value keys directly and skips orphaned expired `meta/` entries.
 
-## v2.0.4 (current)
+## v2.0.4
 
 Hardens policy and redaction invariants, speeds up `RedactingWriter`, deduplicates helper
 paths, and adds property tests (`property_test.go`).
