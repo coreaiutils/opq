@@ -328,10 +328,14 @@ func (c *SetCmd) runWith(
 	}
 	defer value.Destroy()
 
-	now := nowFn().UTC()
-	expiresAt, err := storeSecretChecked(ctx, backend, c.Name, value, ttl, now, c.NoClobber, c.KeepTTL)
+	expiresAt, err := storeSecretChecked(ctx, backend, c.Name, value, ttl, nowFn, c.NoClobber, c.KeepTTL)
 	if err != nil {
-		_ = AppendAudit(AuditEvent{Action: ActionDenied, SecretName: c.Name, Caller: callerTag(), Message: sanitizeBackendErr(err)})
+		var preErr setPreconditionError
+		auditMsg := sanitizeBackendErr(err)
+		if errors.As(err, &preErr) {
+			auditMsg = "precondition_failed"
+		}
+		_ = AppendAudit(AuditEvent{Action: ActionDenied, SecretName: c.Name, Caller: callerTag(), Message: auditMsg})
 		return err
 	}
 

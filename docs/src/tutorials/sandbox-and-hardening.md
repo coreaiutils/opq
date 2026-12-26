@@ -83,7 +83,7 @@ invoking commands with your secrets:
 | **Network default** | Host network | Blocked (`allow_network: true` opt-in) | Per-operation policy only |
 | **Output returned** | Redacted stream | Redacted, 256 KiB cap per stream | Booleans only (`succeeded`, `timed_out`) |
 | **Secret names visible?** | Yes (`opq list`) | Filtered names (`list_secrets`) | None (opaque operation names only) |
-| **Best for** | Human developer workflows | Trusted coding agents (Claude Code, Cursor) | Untrusted or adversarial agents |
+| **Best for** | Human developer workflows | Semi-trusted coding agents (Claude Code, Cursor) | Untrusted or adversarial agents |
 
 The isolation profiles below are summarized with their Linux (`bwrap`) primitives; macOS
 enforces the same profiles via Seatbelt with two divergences: all filesystem writes
@@ -98,7 +98,8 @@ profile tables and masked socket/path lists.
 
 - **`"net"` / `"readonly"` (default, `SandboxNet`):** read-only host root with network
   egress blocked and sensitive paths masked (audit and policy directories, D-Bus,
-  container-runtime sockets, and home credential agents).
+  container-runtime sockets, and home credential agents). `"readonly"` is an alias for
+  `"net"` — both block network unless `allow_network: true` is also set.
 - **`"net"` / `"readonly"` + `allow_network: true` (`SandboxNetAllowed`):** keeps the
   same filesystem and socket masks while allowing network egress.
 - **`"full"` (`SandboxFull`):** blocks network egress and hides the host home and temp

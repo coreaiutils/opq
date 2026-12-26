@@ -704,18 +704,35 @@ func TestPolicyLock_IdentityIndependentOfEnvironment(t *testing.T) {
 
 func TestPolicyHomeDir_UsesOSAccountDatabase(t *testing.T) {
 	// Only resolve the path; this test never creates the real user's lock files.
-	expected, err := policyHomeDir()
+	// Call the uncached helper so changing HOME/XDG_STATE_HOME exercises the
+	// actual OS account lookup rather than the success cache.
+	expected, err := lookupPolicyHomeDirUncached()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	got, err := policyHomeDir()
+	got, err := lookupPolicyHomeDirUncached()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got != expected {
 		t.Fatalf("OS account lookup followed caller environment: %q != %q", got, expected)
+	}
+	// Verify the cached wrapper caches successes and never caches errors.
+	policyHomeMu.Lock()
+	policyHomeVal = ""
+	policyHomeCached = false
+	policyHomeMu.Unlock()
+	cached, err := policyHomeDir()
+	if err != nil || cached != expected {
+		t.Fatalf("policyHomeDir() = (%q, %v), want (%q, nil)", cached, err, expected)
+	}
+	policyHomeMu.Lock()
+	isCached := policyHomeCached
+	policyHomeMu.Unlock()
+	if !isCached {
+		t.Fatal("expected policyHomeDir to cache successful lookup")
 	}
 }
 

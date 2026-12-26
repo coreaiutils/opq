@@ -62,7 +62,7 @@ optionally revoked tombstones). The internals are in
   <text x="375" y="314" text-anchor="middle" class="svg-title">Removed from backend (value &amp; metadata deleted)</text>
   <text x="375" y="331" text-anchor="middle" class="svg-sub">opq delete &lt;name&gt;... removes a secret directly from any state</text>
 </svg>
-<figcaption>Lifecycle states enforced on every secret read (see <a href="../security/ttl-revocation.html">TTL &amp; Revocation Internals</a>). Over MCP, <code>EXPIRED</code>, <code>REVOKED</code>, and absent names collapse to <code>not_found</code> so the error channel cannot act as a policy-state oracle (<code>UPDATE-PENDING</code> returns <code>backend_error</code>).</figcaption>
+<figcaption>Lifecycle states enforced on every secret read (see <a href="../security/ttl-revocation.html">TTL &amp; Revocation Internals</a>). In the MCP <code>run_with_secrets</code> response, <code>EXPIRED</code>, <code>REVOKED</code>, and absent names collapse to <code>not_found: &lt;name&gt;</code> (<code>UPDATE-PENDING</code> returns <code>backend_error</code>); see the known <code>audit_tail</code> gap below.</figcaption>
 </figure>
 
 ## TTL: expire on a timer
@@ -170,11 +170,17 @@ systemd timer so expired plaintext does not accumulate:
 
 ## What the AI sees
 
-The MCP surface never exposes policy state. `list_secrets` filters out the internal
-policy items, and `run_with_secrets` collapses revoked, expired, and missing into a
-single `not_found`, so an AI cannot use the error taxonomy as a state oracle. The
-precise reason (`secret_revoked` / `secret_expired`) is recorded in the operator's
-audit log only.
+The MCP surface hides policy state in `list_secrets` and `run_with_secrets`:
+`list_secrets` filters out the internal `meta/` policy items (including revoked
+tombstones — metadata records left behind after `revoke` wipes the value), and
+`run_with_secrets` collapses revoked, expired, and missing into a single `not_found: <name>`
+error response so the response taxonomy cannot act as a state oracle (distinguishing
+whether a secret exists, expired, or was revoked).
+
+> **Known gap (ESCALATED):** `ActionDenied` audit rows written by `run_with_secrets`
+> (`secret_revoked`, `secret_expired`, `not_found`, `backend_error`) currently bypass
+> `audit_tail` message filtering. See
+> [Audit Log Integrity](../security/audit-integrity.md#the-ai-visible-allowlist).
 
 ## Summary
 

@@ -21,10 +21,27 @@ import (
 // day/week inputs (CE-1).
 func TestProperty_ParseTTLStrictlyPositive(t *testing.T) {
 	rng := rand.New(rand.NewPCG(1, 2))
-	cases := []string{
+	validCases := map[string]time.Duration{
+		"1ns":  time.Nanosecond,
+		"1h":   time.Hour,
+		"0.5d": 12 * time.Hour,
+		"2w":   14 * 24 * time.Hour,
+	}
+	for s, want := range validCases {
+		got, err := parseTTL(s)
+		if err != nil || got != want {
+			t.Fatalf("parseTTL(%q) = (%v, %v), want (%v, nil)", s, got, err, want)
+		}
+	}
+	invalidCases := []string{
 		"0d", "0w", "-1d", "-0.5w", "1e-15d", "1e-16w", "0.000000000000001d",
 		"1e-100d", "1e-300w", "NaNd", "Infd", "-Infw", "1e20d", "106752d",
-		"0s", "-1s", "1ns", "1h", "0.5d", "2w",
+		"0s", "-1s", "", "abc",
+	}
+	for _, s := range invalidCases {
+		if d, err := parseTTL(s); err == nil {
+			t.Fatalf("parseTTL(%q) = (%v, nil), want error", s, d)
+		}
 	}
 	for range 200 {
 		exp := rng.IntN(40) - 25 // 1e-25 .. 1e14
@@ -33,11 +50,8 @@ func TestProperty_ParseTTLStrictlyPositive(t *testing.T) {
 			unit = "w"
 		}
 		mant := 1.0 + rng.Float64()*8.9
-		cases = append(cases, fmt.Sprintf("%.6fe%d%s", mant, exp, unit))
-	}
-	for _, s := range cases {
-		d, err := parseTTL(s)
-		if err == nil && d <= 0 {
+		s := fmt.Sprintf("%.6fe%d%s", mant, exp, unit)
+		if d, err := parseTTL(s); err == nil && d <= 0 {
 			t.Fatalf("parseTTL(%q) returned non-positive duration %v with nil error", s, d)
 		}
 	}
@@ -161,15 +175,88 @@ func TestProperty_SetPreconditionsAtomic(t *testing.T) {
 		if err == nil {
 			t.Fatal("expected --keep-ttl to reject concurrently revoked secret")
 		}
+		var preErr setPreconditionError
+		if !errors.As(err, &preErr) {
+			t.Fatalf("expected setPreconditionError, got %T: %v", err, err)
+		}
 		if _, exists := b.items["api_key"]; exists {
 			t.Fatal("revoked secret value must remain absent")
+		}
+		lines, terr := tailAudit(5)
+		if terr != nil || len(lines) == 0 {
+			t.Fatalf("expected audit entry for precondition refusal: lines=%v err=%v", lines, terr)
+		}
+		var ev AuditEvent
+		if err := json.Unmarshal([]byte(lines[len(lines)-1]), &ev); err != nil {
+			t.Fatal(err)
+		}
+		if ev.Action != ActionDenied || ev.Message != "precondition_failed" {
+			t.Fatalf("unexpected audit entry: %+v (want action=denied msg=precondition_failed)", ev)
+		}
+	})
+
+	t.Run("storeSecretChecked holds exclusive lock across check and write", func(t *testing.T) {
+		b := newHookSyncBackend()
+		writerDone := make(chan struct{})
+		insideCheck := make(chan struct{})
+		releaseCheck := make(chan struct{})
+		var hookOnce sync.Once
+		b.onList = func() {
+			// Skip the initial inspectExistingSecret call; fire only on the
+			// second List inside storeSecretChecked under LOCK_EX.
+			b.mu.Lock()
+			listNum := b.listCnt
+			b.mu.Unlock()
+			if listNum < 2 {
+				b.mu.Lock()
+				b.onList = func() {
+					hookOnce.Do(func() {
+						close(insideCheck)
+						<-releaseCheck
+					})
+				}
+				b.mu.Unlock()
+			}
+		}
+		errCh := make(chan error, 1)
+		go func() {
+			errCh <- (&SetCmd{Name: "locked_key", NoClobber: true}).runWith(
+				context.Background(), b, strings.NewReader("FIRST"), false, io.Discard, false, nil, time.Now,
+			)
+		}()
+		select {
+		case <-insideCheck:
+		case err := <-errCh:
+			t.Fatalf("storeSecretChecked returned before reaching locked check: %v", err)
+		}
+		go func() {
+			defer close(writerDone)
+			buf, _ := NewBufferFromBytes([]byte("COMPETITOR"))
+			defer buf.Destroy()
+			_ = storeSecret(context.Background(), b, "locked_key", buf, nil)
+		}()
+		// Give the competitor a chance to block on LOCK_EX, then verify it
+		// cannot complete while storeSecretChecked holds the lock.
+		select {
+		case <-writerDone:
+			t.Fatal("concurrent storeSecret bypassed exclusive lock held by storeSecretChecked")
+		case <-time.After(30 * time.Millisecond):
+		}
+		close(releaseCheck)
+		if err := <-errCh; err != nil {
+			t.Fatalf("storeSecretChecked failed: %v", err)
+		}
+		<-writerDone
+		// Because storeSecretChecked held LOCK_EX across check and write,
+		// COMPETITOR ran strictly after FIRST and is the final stored value.
+		if got := string(b.items["locked_key"]); got != "COMPETITOR" {
+			t.Fatalf("final stored value = %q, want COMPETITOR (serialized after FIRST)", got)
 		}
 	})
 }
 
-// TestProperty_RedactShortFormDoesNotLeakAcrossNewline closes CE-4: a 4-byte
-// secret's 6-char RawStdEncoding wrapped across a line break must not emit 5 of
-// 6 characters verbatim before the final chunk arrives.
+// TestProperty_RedactShortFormDoesNotLeakAcrossNewline closes CE-4 while
+// preserving interactive line release for 1-byte EOL coincidences.
 func TestProperty_RedactShortFormDoesNotLeakAcrossNewline(t *testing.T) {
 	rng := rand.New(rand.NewPCG(7, 13))
 	for range 100 {
@@ -178,25 +265,35 @@ func TestProperty_RedactShortFormDoesNotLeakAcrossNewline(t *testing.T) {
 			raw[i] = byte('a' + rng.IntN(26))
 		}
 		enc := base64.RawStdEncoding.EncodeToString(raw)
-		for split := 1; split < len(enc); split++ {
-			var out bytes.Buffer
-			rw := NewRedactingWriter(&out, []NamedSecret{{Name: "K", Value: raw}})
-			write1 := enc[:split]
-			if split >= 2 && split < len(enc)-1 {
-				write1 = enc[:split-1] + "\n" + enc[split-1:split]
-			}
-			_, _ = rw.Write([]byte(write1))
-			if got := out.String(); len(got) > 0 {
+		for split := 2; split < len(enc); split++ {
+			for _, write1 := range []string{
+				enc[:split-1] + "\n" + enc[split-1:split],
+				enc[:split] + "\n",
+			} {
+				var out bytes.Buffer
+				rw := NewRedactingWriter(&out, []NamedSecret{{Name: "K", Value: raw}})
+				_, _ = rw.Write([]byte(write1))
+				if got := out.String(); len(got) > 0 {
+					rw.Destroy()
+					t.Fatalf("raw=%q enc=%q write1=%q emitted %q before completing short form", raw, enc, write1, got)
+				}
+				_, _ = rw.Write([]byte(enc[split:]))
+				_ = rw.Flush()
 				rw.Destroy()
-				t.Fatalf("raw=%q enc=%q split=%d emitted %q before completing short form", raw, enc, split, got)
-			}
-			_, _ = rw.Write([]byte(enc[split:]))
-			_ = rw.Flush()
-			rw.Destroy()
-			if got := out.String(); got != "[REDACTED:K]" {
-				t.Fatalf("raw=%q enc=%q split=%d final=%q, want [REDACTED:K]", raw, enc, split, got)
+				if got := out.String(); got != "[REDACTED:K]" {
+					t.Fatalf("raw=%q enc=%q write1=%q final=%q, want [REDACTED:K]", raw, enc, write1, got)
+				}
 			}
 		}
+	}
+	// A 1-byte EOL coincidence for a 4-byte secret must still release the line
+	// so interactive peers do not deadlock.
+	var lineOut bytes.Buffer
+	rw := NewRedactingWriter(&lineOut, []NamedSecret{{Name: "K", Value: []byte("test")}})
+	_, _ = rw.Write([]byte("build succeeded\n"))
+	rw.Destroy()
+	if lineOut.String() != "build succeeded\n" {
+		t.Fatalf("1-byte EOL match stalled line release: got %q", lineOut.String())
 	}
 }
 
@@ -208,7 +305,7 @@ func TestProperty_RedactChunkInvarianceAndOverlap(t *testing.T) {
 	alphabets := []string{"a", "ab", "aab", "abc"}
 	for trial := range 200 {
 		pat := alphabets[rng.IntN(len(alphabets))]
-		raw := []byte(strings.Repeat(pat, 2+rng.IntN(80)))
+		raw := []byte(strings.Repeat(pat, 4+rng.IntN(80))) // always >= encodingMinRawLen (4)
 		if rng.IntN(2) == 0 {
 			raw = append(raw, 'x')
 		}
@@ -319,6 +416,38 @@ func TestProperty_RedactChunkInvarianceAndOverlap(t *testing.T) {
 			t.Fatalf("raw trial=%d exact chunk invariance violated: single=%q split=%q", trial, single.String(), split.String())
 		}
 	}
+
+	// Single-byte secret (hasSingleByte fast-path), multi-byte secret
+	// (secondMask non-zero before Destroy), and NewRedactingWriterPair
+	// refcounted shared-value wipe.
+	var pairA, pairB bytes.Buffer
+	rwA, rwB := NewRedactingWriterPair(&pairA, &pairB, []NamedSecret{
+		{Name: "ONE", Value: []byte("Z")},
+		{Name: "MULTI", Value: []byte("SECRETKEY")},
+	})
+	var zeroMask [256][4]uint64
+	if rwA.secondMask == zeroMask || rwB.secondMask == zeroMask {
+		t.Fatal("expected secondMask to be populated for multi-byte secret")
+	}
+	sharedVal := rwA.secrets[1].value
+	_, _ = rwA.Write([]byte("aZ\nbSECRETKEY"))
+	_ = rwA.Flush()
+	rwA.Destroy()
+	_, _ = rwB.Write([]byte("cZ\rdSECRETKEY"))
+	_ = rwB.Flush()
+	rwB.Destroy()
+	if pairA.String() != "a[REDACTED:ONE]\nb[REDACTED:MULTI]" || pairB.String() != "c[REDACTED:ONE]\rd[REDACTED:MULTI]" {
+		t.Fatalf("pair mismatch: A=%q B=%q", pairA.String(), pairB.String())
+	}
+	for i, b := range sharedVal {
+		if b != 0 {
+			t.Fatalf("sharedVal[%d] = %d not wiped after last Destroy", i, b)
+		}
+	}
+	var zeroSingle [256]bool
+	if rwA.secondMask != zeroMask || rwA.hasSingleByte != zeroSingle || rwB.secondMask != zeroMask || rwB.hasSingleByte != zeroSingle {
+		t.Fatal("Destroy did not zero secondMask or hasSingleByte")
+	}
 }
 
 // TestProperty_ListSkipsMissingMetaGets verifies O(1) metadata lookups when no
@@ -374,13 +503,26 @@ func TestProperty_EnvPolicyNoRedundantEntries(t *testing.T) {
 }
 
 // TestProperty_AuditFilterClosedAllowlist verifies non-mcp callers, malformed
-// JSON, and non-allowlisted key=value / bare tokens never pass filterAuditLineForAI.
+// JSON, non-allowlisted key=value / bare tokens, and self-entry nonce skipping.
 func TestProperty_AuditFilterClosedAllowlist(t *testing.T) {
+	for _, bad := range []string{"", "   ", "{bad json", `{"caller":"mcp"`, "[]", "null"} {
+		if out, ok := filterAuditLineForAISkipNonce(bad, "abc"); ok {
+			t.Fatalf("malformed/empty line %q leaked through filter: %q", bad, out)
+		}
+	}
+	selfLine := `{"ts":"2026-01-01T00:00:00Z","action":"audit_tail","caller":"mcp","pid":1,"ppid":1,"nonce":"self-nonce"}`
+	if out, ok := filterAuditLineForAISkipNonce(selfLine, "self-nonce"); ok {
+		t.Fatalf("self-entry leaked through filterAuditLineForAISkipNonce: %q", out)
+	}
+	if _, ok := filterAuditLineForAISkipNonce(selfLine, "other-nonce"); !ok {
+		t.Fatal("prior audit_tail entry with non-matching nonce was incorrectly dropped")
+	}
 	rng := rand.New(rand.NewPCG(99, 100))
 	keys := []string{"raw_exit", "elapsed_ms", "stdout_truncated", "stderr_truncated", "command", "args", "expires_at", "timed_out"}
+	gatedActions := []string{ActionMCPRun, ActionNetworkAllowed, ActionSet}
 	for range 200 {
 		caller := []string{"cli", "mcp", "mcp:s1", "other", ""}[rng.IntN(5)]
-		action := []string{ActionMCPRun, ActionNetworkAllowed, ActionSet}[rng.IntN(3)]
+		action := gatedActions[rng.IntN(len(gatedActions))]
 		var parts []string
 		for range 1 + rng.IntN(5) {
 			if rng.IntN(3) == 0 {
@@ -419,6 +561,12 @@ func TestProperty_AuditFilterClosedAllowlist(t *testing.T) {
 				}
 			}
 		}
+	}
+	// Bare-token taxonomy actions must preserve their token for mcp callers.
+	deniedRaw := `{"ts":"2026-01-01T00:00:00Z","action":"denied","caller":"mcp","pid":1,"ppid":1,"msg":"env_blocked"}`
+	out, ok := filterAuditLineForAI(deniedRaw)
+	if !ok || !strings.Contains(out, `"env_blocked"`) {
+		t.Fatalf("expected denied bare token to survive, got ok=%v out=%s", ok, out)
 	}
 }
 
@@ -467,6 +615,7 @@ func TestProperty_PolicyStateMachine(t *testing.T) {
 	names := []string{"a", "b", "c"}
 	rng := rand.New(rand.NewPCG(777, 888))
 
+	nowFn := func() time.Time { return now }
 	for step := range 300 {
 		name := names[rng.IntN(len(names))]
 		op := rng.IntN(8)
@@ -479,7 +628,7 @@ func TestProperty_PolicyStateMachine(t *testing.T) {
 				ttl = time.Duration(1+rng.IntN(5)) * time.Minute
 			}
 			buf, _ := NewBufferFromBytes([]byte(val))
-			_, err := storeSecretChecked(ctx, b, name, buf, ttl, now, false, false)
+			_, err := storeSecretChecked(ctx, b, name, buf, ttl, nowFn, false, false)
 			buf.Destroy()
 			if err != nil {
 				t.Fatalf("step %d Set failed: %v", step, err)
@@ -493,7 +642,7 @@ func TestProperty_PolicyStateMachine(t *testing.T) {
 		case 1: // Set --no-clobber
 			val := fmt.Sprintf("nc-%d", step)
 			buf, _ := NewBufferFromBytes([]byte(val))
-			_, err := storeSecretChecked(ctx, b, name, buf, 0, now, true, false)
+			_, err := storeSecretChecked(ctx, b, name, buf, 0, nowFn, true, false)
 			buf.Destroy()
 			live := me != nil && me.hasValue && !me.revoked && (!me.hasExpiry || now.Before(me.expiresAt))
 			if live {
@@ -509,7 +658,7 @@ func TestProperty_PolicyStateMachine(t *testing.T) {
 		case 2: // Set --keep-ttl
 			val := fmt.Sprintf("kt-%d", step)
 			buf, _ := NewBufferFromBytes([]byte(val))
-			_, err := storeSecretChecked(ctx, b, name, buf, 0, now, false, true)
+			_, err := storeSecretChecked(ctx, b, name, buf, 0, nowFn, false, true)
 			buf.Destroy()
 			canKeep := me != nil && me.hasValue && !me.revoked && me.hasExpiry && now.Before(me.expiresAt)
 			if canKeep {

@@ -212,9 +212,10 @@ Runs 6 read-only diagnostic health checks of the `opq` runtime environment and r
 `OK`, `WARN`, or `FAIL` for each (never reads secret values):
 
 1. **Binary (`binary`):** resolved `opq` version, OS, and architecture.
-2. **Secret backend (`keyring`):** opens the configured backend and lists key counts,
-   with remediation if Linux Secret Service is locked, macOS has no backend configured,
-   or Vault/Proton Pass fails.
+2. **Secret backend (`keyring`):** opens the configured backend and lists key counts
+   (the JSON check ID stays `"keyring"` for all backends, including `vault` and
+   `proton-pass`), with remediation if Linux Secret Service is locked, macOS has no backend
+   configured, or Vault/Proton Pass fails.
 3. **Subprocess sandbox (`sandbox`):** runs the OS sandbox availability probe (`bwrap`
    on Linux, `sandbox-exec`/Seatbelt on macOS).
 4. **Audit log (`audit_log`):** verifies directory permissions (`0700`), symlink safety,
@@ -222,8 +223,10 @@ Runs 6 read-only diagnostic health checks of the `opq` runtime environment and r
    install), and size relative to the 10 MiB rotation threshold and 32 MiB read cap.
 5. **Policy lock (`policy_lock`):** verifies `policy.lock` directory permissions (`0700`)
    and symlink safety.
-6. **Secret metadata (`secret_metadata`):** counts `UPDATE-PENDING`, `meta-error`,
-   `EXPIRED`, and `REVOKED` entries with exact recovery commands (`opq set`,
+6. **Secret metadata (`secret_metadata`):** acquires a read-only `LOCK_SH` if
+   `policy.lock` already exists (re-listing keys under the lock when acquired and skipping
+   `loadMeta` for keys without a `meta/` record), then counts `UPDATE-PENDING`,
+   `meta-error`, `EXPIRED`, and `REVOKED` entries with exact recovery commands (`opq set`,
    `opq delete`, `opq prune`).
 
 Pass `--json` for structured output. Exits `1` if any critical check has status `FAIL`;

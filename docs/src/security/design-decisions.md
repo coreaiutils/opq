@@ -14,8 +14,14 @@ enforces them with tests against unexported internals.
 - No secret value on argv, ever. `set` reads from stdin or a hidden TTY prompt only.
 - No MCP tool that returns a plaintext value. The absence of `get_secret_value` is the
   control.
-- Every value read goes through `resolveSecret` (TTL/revocation enforcement); see
+- Every value read goes through `resolveSecret` (TTL/revocation enforcement, OS-account-home
+  `policy.lock`, and v2 `UPDATE-PENDING` fail-closed semantics); see
   [TTL Internals](./ttl-revocation.md).
+- `allow_network=true` routes to `SandboxNetAllowed` (retaining the filesystem and socket
+  sandbox), never `SandboxNone`; see [The Sandbox](./sandbox.md).
+- Redactor short-circuits to pass-through once a `truncatedReporter` downstream caps
+  output; stdout/stderr are not bucket-padded because callers can distinguish chosen
+  output content from padding.
 - No injected env var on the loader deny-list; see
   [Environment Deny-List](../reference/env-deny-list.md).
 - Subprocess output redacted by default; `--no-redact` is gated like `get --plaintext`.
@@ -46,7 +52,7 @@ tree, no sub-packages. The reasons:
   of magnitude larger, or when a second binary or external library boundary forces a seam;
   neither applies.
 - The guarantees are enforced by tests against unexported internals
-  (`filterAuditMessageForAI`, `resolveSecret`, `encodedSecretForms`, and so on). Splitting
+  (`filterAuditMessageForAI`, `resolveSecret`, `secretForms`, and so on). Splitting
   into packages would force exporting them, widening the API surface the project works to
   keep closed.
 - A package boundary would not enforce any invariant that matters here. The invariants are
@@ -60,7 +66,7 @@ a publishable library boundary, or a file past ~2k lines.
 
 ## Features evaluated and declined
 
-Considered and declined for v1; do not re-pitch without new information:
+Considered and declined; do not re-pitch without new information:
 
 - Use-count limits: break the read-only read path (need a per-resolve write-back plus a
   cross-process counter update). The policy path now uses cross-process locks for
@@ -73,7 +79,7 @@ Considered and declined for v1; do not re-pitch without new information:
   [policy proxy](../tutorials/sandbox-and-hardening.md#the-policy-proxy-pattern), not in
   the low-trust CLI.
 - Clipboard integration for `get`: another plaintext egress to defend.
-- Cryptographically signed audit log: out of scope for v1 (mode `0600` only).
+- Cryptographically signed audit log: out of scope (mode `0600` only).
 
 ## Supply-chain posture
 

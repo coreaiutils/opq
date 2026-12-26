@@ -106,7 +106,7 @@ Reduced, not eliminated:
   Use fixed approved operations and narrow typed responses in a policy proxy.
 - Custom Unix sockets the operator placed outside the masked paths
   (`~/.local/share/kwalletd/*.socket`, any AF_UNIX endpoint under `$HOME`). Use
-  `isolation="full"` for a complete filesystem view.
+  `isolation="full"` for a restricted filesystem view that hides host `$HOME`.
 - On-disk remote-backend credentials under `SandboxNet` / `SandboxNetAllowed`. Because
   `$HOME` is readable under those profiles and backend master credentials (`VAULT_TOKEN`,
   `PROTON_PASS_*`) are not registered with the redactor, a sandboxed child can read

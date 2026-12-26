@@ -62,7 +62,7 @@ to the AI), and a `timed_out` flag.
 | `env` | object | `{}` | `VAR → secret_name`. Max 32 entries; env names ≤ 256 bytes and checked against the [deny-list](./env-deny-list.md); secret names match `[A-Za-z0-9_.-]{1,128}`. |
 | `timeout_seconds` | integer | `60` | `minimum: 1`, `maximum: 600`. |
 | `allow_network` | boolean | `false` | `true` lifts the network block (audited as `network_allowed`); filesystem sandbox still applies. |
-| `isolation` | string | `"net"` | `enum: ["net", "readonly", "full"]`. `"readonly"` is an alias for `"net"`; see [Sandbox profiles](../tutorials/sandbox-and-hardening.md#isolation-profiles). |
+| `isolation` | string | `"net"` | `enum: ["net", "readonly", "full"]`. `"readonly"` is an alias for `"net"` (both block network by default unless `allow_network: true`); see [Sandbox profiles](../tutorials/sandbox-and-hardening.md#isolation-profiles). |
 
 `allow_network: true` requires `"readonly"` (or `"net"`) isolation; combining it with
 `isolation: "full"` is rejected as a validation error.
@@ -78,7 +78,10 @@ to the AI), and a `timed_out` flag.
   all sandbox profiles. On Linux, `SandboxNet` overlays an ephemeral tmpfs at `/tmp`; on
   macOS (Seatbelt), **all filesystem writes (including `/tmp` and `/dev/null`) are
   denied** under the sandbox. Protected Docker, GPG, SSH, audit, and policy Unix sockets
-  remain blocked even when `allow_network: true`.
+  remain blocked even when `allow_network: true`. Under `SandboxNet` / `SandboxNetAllowed`,
+  readable `$HOME` files (such as `~/.vault-token`, `pass-cli` state/config, and shell
+  dotfiles) remain readable and unredacted; see
+  [Threat Model: Residuals](../security/threat-model.md#out-of-scope-v1).
 
 ### Resource limits and output
 
@@ -114,10 +117,12 @@ never wrapped backend or library text:
 Pre-resolution command lookup failures include `: <basename>` (for example
 `exec_not_found: jq`), while post-start failures return the bare token.
 
-Revoked, expired, and missing secrets all collapse to `not_found: <name>`, so the error
-channel cannot be used as a policy-state oracle. `UPDATE-PENDING` secrets return
-`backend_error`. The precise reason (`secret_revoked`, `secret_expired`, `not_found`, or
-`backend_error`) goes to the audit log only.
+Revoked, expired, and missing secrets all collapse to `not_found: <name>` in the
+`run_with_secrets` response, so the error response itself cannot be used as a
+policy-state oracle. `UPDATE-PENDING` secrets return `backend_error`. Note (known gap,
+ESCALATED): `ActionDenied` audit rows (`secret_revoked`, `secret_expired`, `not_found`,
+`backend_error`) currently bypass `filterAuditMessageForAI`, so they remain visible via
+`audit_tail`; see [Audit Log Integrity](../security/audit-integrity.md#the-ai-visible-allowlist).
 
 Input-validation errors (a missing `command`, an invalid or denied env-var name, excess
 args/env count, or an incompatible `isolation`) are returned as opq's own literal
@@ -132,10 +137,13 @@ audit_tail({ n: 20 })   // integer, schema bounds: minimum 1, maximum 200
 ```
 
 Returns recent audit entries. Over MCP the results are restricted to `caller="mcp"`
-entries, and the `msg` field of `mcp_run` lines passes through a closed allowlist where
-only `timed_out` survives; `raw_exit`, `elapsed_ms`, truncation flags, and AI-supplied
-command/args echoes are stripped, avoiding those additional detailed disclosures. Command output, success, and observable
-request timing remain channels.
+entries, and the `msg` field of `mcp_run`, `network_allowed`, and `set` lines passes
+through a closed allowlist where only `timed_out` survives (`raw_exit`, `elapsed_ms`,
+truncation flags, and `network_allowed` `command` basename / integer `args` count are
+stripped). **Known gap (ESCALATED):** `ActionDenied` bypasses that allowlist, so policy
+denial tokens from `run_with_secrets` remain visible via `audit_tail`; see
+[Audit Log Integrity](../security/audit-integrity.md#the-ai-visible-allowlist). Command
+output, success, and observable request timing remain channels.
 
 Each `audit_tail` call appends its own `audit_tail` entry before reading, so an AI
 scraping operator activity is itself visible. The self-entry is stripped from the AI's

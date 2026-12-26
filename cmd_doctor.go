@@ -677,7 +677,7 @@ func doctorCheckMetadata(ctx context.Context, backend Backend, keys []string, po
 	// doctor stays non-destructive on a fresh install while avoiding torn reads
 	// against concurrent writers on an active install.
 	if policyLockHealthy && policyDir != "" {
-		unlock, err := doctorTryReadOnlyPolicyLock(ctx, filepath.Join(policyDir, "policy.lock"))
+		unlock, locked, err := doctorTryReadOnlyPolicyLock(ctx, filepath.Join(policyDir, "policy.lock"))
 		if err != nil {
 			return doctorCheck{
 				Name:        "secret_metadata",
@@ -687,6 +687,19 @@ func doctorCheckMetadata(ctx context.Context, backend Backend, keys []string, po
 			}
 		}
 		defer unlock()
+		// Re-list under the read-only lock so meta/ keys created between
+		// doctorCheckKeyring and lock acquisition are never skipped.
+		if locked {
+			if lockedKeys, lerr := backend.List(ctx); lerr == nil {
+				keys = lockedKeys
+			} else {
+				return doctorCheck{
+					Name:    "secret_metadata",
+					Status:  doctorFail,
+					Summary: fmt.Sprintf("failed to list keys under policy lock: %v", lerr),
+				}
+			}
+		}
 	}
 
 	names, hasMeta := collectLogicalAndMetaKeys(keys)
@@ -812,21 +825,21 @@ func doctorCheckCreatableDir(dir string) error {
 // doctorTryReadOnlyPolicyLock acquires LOCK_SH on an already-existing
 // policy.lock without creating or chmodding anything. If the file does not
 // exist yet, it returns a no-op unlock function and nil error.
-func doctorTryReadOnlyPolicyLock(ctx context.Context, lockPath string) (func(), error) {
+func doctorTryReadOnlyPolicyLock(ctx context.Context, lockPath string) (func(), bool, error) {
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	f, err := os.OpenFile(lockPath, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return func() {}, nil
+			return func() {}, false, nil
 		}
 		if errors.Is(err, syscall.ELOOP) {
-			return nil, fmt.Errorf("policy lock %q is a symlink", lockPath)
+			return nil, false, fmt.Errorf("policy lock %q is a symlink", lockPath)
 		}
-		return nil, err
+		return nil, false, err
 	}
-	fail := func(err error) (func(), error) { _ = f.Close(); return nil, err }
+	fail := func(err error) (func(), bool, error) { _ = f.Close(); return nil, false, err }
 	st, err := f.Stat()
 	if err != nil {
 		return fail(err)
@@ -840,7 +853,7 @@ func doctorTryReadOnlyPolicyLock(ctx context.Context, lockPath string) (func(), 
 			return func() {
 				_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
 				_ = f.Close()
-			}, nil
+			}, true, nil
 		}
 		if err != syscall.EWOULDBLOCK && err != syscall.EAGAIN && err != syscall.EINTR {
 			return fail(fmt.Errorf("flock policy lock: %w", err))

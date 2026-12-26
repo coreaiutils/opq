@@ -45,15 +45,25 @@ plain no-TTL secret. A crash or failed value/final-policy write leaves the pendi
 in the encrypted keyring, so reads stay blocked. `opq list` shows `UPDATE-PENDING`.
 Retry `opq set` to complete a replacement, or use `opq delete` to remove the interrupted
 item. A failed preparation leaves the old value untouched. A successful plain `set`
-clears prior policy, including a revoked tombstone, so it revives the name.
+clears prior policy, including a revoked tombstone, so it revives the name. When
+`--no-clobber` or `--keep-ttl` is passed, `storeSecretChecked` re-evaluates those
+preconditions under the same exclusive `policy.lock` as the write and samples `nowFn()`
+after acquiring the lock and inspecting existing metadata (preventing TOCTOU overwrites
+or revivals of concurrently revoked secrets). Precondition refusals wrap
+`setPreconditionError` and audit as `precondition_failed` rather than `backend_error`.
 
 `revoke`, `delete`, and each prune check-and-delete also hold the exclusive lock. A
-failed value deletion never clears its policy. Prune rechecks the current generation
-under the lock and leaves revoked tombstones intact. `policy.lock` lives in
-`<OS-account-home>/.local/state/opq-policy/` with mode `0600`, uses fresh non-symlink
-file descriptors, and contains no credential data. Its home comes from the OS account
-database, so clients with different `HOME` or `XDG_STATE_HOME` still share the same
-lock. Sandbox profiles mask this directory separately from the configurable audit
+failed value deletion never clears its policy. Prune runs `backend.List` outside the lock,
+then rechecks each candidate's current generation (its live metadata record) under the
+lock; default `prune` leaves revoked tombstones intact unless `--include-revoked` is
+passed. Items in `UPDATE-PENDING` or `meta-error` cause `prune` to exit non-zero.
+`doctorCheckMetadata` acquires a read-only `LOCK_SH` only if `policy.lock` already exists
+and re-lists keys under the lock when acquired so concurrent `meta/` creations are not
+skipped. `policy.lock` lives in `<OS-account-home>/.local/state/opq-policy/` with mode
+`0600`, uses fresh non-symlink file descriptors, and contains no credential data. Its home
+comes from the OS account database (caching successful lookups only so transient lookup
+errors recover on retry), so clients with different `HOME` or `XDG_STATE_HOME` still share
+the same lock. Sandbox profiles mask this directory separately from the configurable audit
 location. All processes accessing the same store on a host must use this protocol. Older
 opq binaries do not understand pending updates and must not run concurrently with the
 updated binary. Because `policy.lock` is a single-host local `flock(2)` file and
@@ -61,30 +71,40 @@ updated binary. Because `policy.lock` is a single-host local `flock(2)` file and
 concurrent writes across multiple hosts sharing a HashiCorp Vault prefix; serialize
 cross-host mutations externally or treat remote hosts as read-only consumers.
 
-## parseTTL overflow guard
+## parseTTL overflow and truncation guards
 
 `parseTTL` bound-checks the day/week path in `float64` (rejecting NaN, Inf, and
 `>= MaxInt64`) before the `int64` conversion, so a huge `--ttl` cannot wrap around to a
-past expiry.
+past expiry. After converting to `time.Duration(ns)`, it also rejects `d <= 0` so
+sub-nanosecond fractional values such as `1e-15d` cannot silently truncate to zero and
+store a secret with no expiry.
 
 ## backend.List and the meta/ keyspace
 
 `backend.List` returns the raw keyspace, including `meta/` keys. Each consumer handles
-them deliberately: `cmd_list.go` surfaces them as status on the parent name (and shows
-`meta-error` on an unreadable item rather than a false "live"); `cmd_prune.go` enumerates
-them to find expired secrets; and the MCP `handleListSecrets` routes through
-`filterVisibleSecretNames`, which strips `meta/` keys (hiding `REVOKED` tombstones whose
-value key was wiped and brand-new `UPDATE-PENDING` items without a value key, while
-`EXPIRED` secrets and `UPDATE-PENDING` replacements of existing secrets remain listed
-until pruned or deleted).
+them deliberately (using `collectLogicalAndMetaKeys` to skip `loadMeta` when no
+`meta/<name>` key exists): `cmd_list.go` surfaces them as status on the parent name (and
+shows `meta-error` on an unreadable item rather than a false "live"); `cmd_prune.go`
+collects value keys only by default (skipping orphaned expired `meta/` items) and
+enumerates `meta/` keys as well when `--include-revoked` is passed; and the MCP
+`handleListSecrets` routes through `filterVisibleSecretNames`, which strips `meta/` keys
+(hiding `REVOKED` tombstones whose value key was wiped and brand-new `UPDATE-PENDING`
+items without a value key, while `EXPIRED` secrets and `UPDATE-PENDING` replacements of
+existing secrets remain listed until pruned or deleted).
 
 ## The not-found collapse
 
-The AI-facing `run_with_secrets` error collapses revoked, expired, and not_found into a
-single `not_found` token. Distinguishing them would re-leak, via the error taxonomy, the
-tombstone existence that `filterVisibleSecretNames` hides. The precise reason
-(`secret_revoked` / `secret_expired`, as a bare token via `sanitizePolicyErr`) goes to the
-operator audit only.
+The AI-facing `run_with_secrets` error collapses revoked, expired, and missing secrets
+into a single `not_found: <name>` token (and `UPDATE-PENDING` returns `backend_error`).
+Distinguishing them in the tool response would re-leak tombstone existence that
+`filterVisibleSecretNames` hides.
+
+> **Known gap (ESCALATED):** `mcp_run.go` logs `ActionDenied` with
+> `Message: sanitizePolicyErr(err)` (`secret_revoked`, `secret_expired`, `not_found`, or
+> `backend_error`), and `filterAuditLineForAISkipNonce` does **not** filter `ActionDenied`.
+> An AI that calls `run_with_secrets` and then `audit_tail` can currently read the
+> underlying policy-state token from the audit entry. See
+> [Audit Log Integrity](./audit-integrity.md#the-ai-visible-allowlist).
 
 ## Why use-count limits are not here
 
