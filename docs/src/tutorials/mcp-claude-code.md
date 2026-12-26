@@ -256,8 +256,11 @@ run_with_secrets({ command: "bash", args: ["-c",
 ```
 
 ```text
-stderr: bash: connect: Network is unreachable
-stdout: EGRESS_BLOCKED (exit 1)
+exit=success
+--- stdout ---
+EGRESS_BLOCKED
+--- stderr ---
+bash: connect: Network is unreachable
 ```
 
 The subprocess has no route out, so an outbound TCP `connect()` fails: `ENETUNREACH`

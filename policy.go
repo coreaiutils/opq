@@ -170,29 +170,40 @@ func resolveSecretLocked(ctx context.Context, backend Backend, name string, now,
 }
 
 var (
-	policyHomeOnce sync.Once
-	policyHomeVal  string
-	policyHomeErr  error
+	policyHomeMu     sync.Mutex
+	policyHomeVal    string
+	policyHomeCached bool
 )
+
+func lookupPolicyHomeDirUncached() (string, error) {
+	account, err := user.LookupId(strconv.Itoa(os.Getuid()))
+	if err != nil {
+		return "", fmt.Errorf("resolve policy lock account: %w", err)
+	}
+	if !filepath.IsAbs(account.HomeDir) {
+		return "", errors.New("OS account has no absolute home directory")
+	}
+	return account.HomeDir, nil
+}
 
 // policyHomeDir comes from the OS account database, never HOME/XDG_STATE_HOME.
 // Those environment variables can differ between clients of the same keyring and
-// must not create independent policy locks. Cached once per process because the
-// OS account home directory is stable. Indirection is only for test fixtures.
+// must not create independent policy locks. Successful lookups are cached so
+// transient OS account database failures can recover on retry. Indirection is
+// only for test fixtures.
 var policyHomeDir = func() (string, error) {
-	policyHomeOnce.Do(func() {
-		account, err := user.LookupId(strconv.Itoa(os.Getuid()))
-		if err != nil {
-			policyHomeErr = fmt.Errorf("resolve policy lock account: %w", err)
-			return
-		}
-		if !filepath.IsAbs(account.HomeDir) {
-			policyHomeErr = errors.New("OS account has no absolute home directory")
-			return
-		}
-		policyHomeVal = account.HomeDir
-	})
-	return policyHomeVal, policyHomeErr
+	policyHomeMu.Lock()
+	defer policyHomeMu.Unlock()
+	if policyHomeCached {
+		return policyHomeVal, nil
+	}
+	home, err := lookupPolicyHomeDirUncached()
+	if err != nil {
+		return "", err
+	}
+	policyHomeVal = home
+	policyHomeCached = true
+	return home, nil
 }
 
 func policyLockDir() (string, error) {
@@ -262,9 +273,6 @@ func storeSecretLocked(ctx context.Context, backend Backend, name string, value 
 	if err := backend.Set(ctx, name, value); err != nil {
 		return fmt.Errorf("store secret (update remains blocked): %w", err)
 	}
-	if meta == nil {
-		return finishStoreMeta(ctx, backend, name, nil)
-	}
 	return finishStoreMeta(ctx, backend, name, meta)
 }
 
@@ -293,16 +301,26 @@ func storeSecret(ctx context.Context, backend Backend, name string, value *Buffe
 	return storeSecretLocked(ctx, backend, name, value, meta)
 }
 
+// setPreconditionError distinguishes caller/policy precondition refusals
+// (--no-clobber, --keep-ttl) from backend storage failures while preserving
+// the original error message unchanged.
+type setPreconditionError struct{ err error }
+
+func (e setPreconditionError) Error() string { return e.err.Error() }
+func (e setPreconditionError) Unwrap() error { return e.err }
+
 // storeSecretChecked re-evaluates --no-clobber and --keep-ttl preconditions
 // under the same exclusive policy lock as the write, closing the TOCTOU window
-// between inspectExistingSecret and storeSecret.
+// between inspectExistingSecret and storeSecret. nowFn is sampled post-lock
+// (and post-inspect) so production gets fresh wall-clock time while tests with
+// deterministic clocks stay exact on inclusive expiry boundaries.
 func storeSecretChecked(
 	ctx context.Context,
 	backend Backend,
 	name string,
 	value *Buffer,
 	ttl time.Duration,
-	now time.Time,
+	nowFn func() time.Time,
 	noClobber bool,
 	keepTTL bool,
 ) (time.Time, error) {
@@ -312,6 +330,7 @@ func storeSecretChecked(
 	}
 	defer unlock()
 
+	var effNow time.Time
 	var expiresAt time.Time
 	var meta *SecretMeta
 	if noClobber || keepTTL {
@@ -319,18 +338,21 @@ func storeSecretChecked(
 		if err != nil {
 			return time.Time{}, err
 		}
-		keptExpiresAt, err := checkSetPreconditions(name, existing, now, noClobber, keepTTL)
+		effNow = nowFn().UTC()
+		keptExpiresAt, err := checkSetPreconditions(name, existing, effNow, noClobber, keepTTL)
 		if err != nil {
-			return time.Time{}, err
+			return time.Time{}, setPreconditionError{err: err}
 		}
 		if keepTTL {
 			expiresAt = keptExpiresAt
-			meta = &SecretMeta{V: secretMetaVersion, CreatedAt: now, ExpiresAt: expiresAt}
+			meta = &SecretMeta{V: secretMetaVersion, CreatedAt: effNow, ExpiresAt: expiresAt}
 		}
+	} else {
+		effNow = nowFn().UTC()
 	}
 	if meta == nil && ttl > 0 {
-		expiresAt = now.Add(ttl)
-		meta = &SecretMeta{V: secretMetaVersion, CreatedAt: now, ExpiresAt: expiresAt}
+		expiresAt = effNow.Add(ttl)
+		meta = &SecretMeta{V: secretMetaVersion, CreatedAt: effNow, ExpiresAt: expiresAt}
 	}
 	if err := storeSecretLocked(ctx, backend, name, value, meta); err != nil {
 		return time.Time{}, err

@@ -26,7 +26,7 @@ which keep secrets in their own systems.
 | --- | --- |
 | `OPQ_I_AM_HUMAN=1` | Required (inline on the command) for `opq get --plaintext` and `opq exec --no-redact`. Part of the human-confirmation gate. |
 | `NO_COLOR` | Disables ANSI color emphasis in TTY output (`opq list`, `opq info`, `opq audit`, `opq doctor`); `TERM=dumb` has the same effect. |
-| `XDG_STATE_HOME` | Overrides the base directory for the audit log. |
+| `XDG_STATE_HOME` | Overrides the base directory for the `opq/` audit directory (`audit.log`, `audit.log.1`, `audit.lock`); does **not** move `policy.lock`. |
 | `HOME` | Resolves `~/.local/state` and the home-directory socket masks under SandboxNet. |
 
 All `opq`-specific variables use the `OPQ_*` prefix.
@@ -52,7 +52,7 @@ usual freedesktop variables apply (`DBUS_SESSION_BUS_ADDRESS`, `XDG_RUNTIME_DIR`
 On macOS, `keyring` is not supported; set `OPQ_BACKEND=vault` or `OPQ_BACKEND=proton-pass`
 (see [Backends](../appendix/backends.md)).
 
-## Not configurable in v1
+## Not configurable
 
 By design (see [Design Decisions](../security/design-decisions.md)), there is no config
 file: no `opq.toml` or dotfile. The deny-list, sandbox masks, and limits are compiled in

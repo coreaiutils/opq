@@ -13,7 +13,8 @@ not a side channel. Code: `audit.go`, `mcp_audit_filter.go`, `mcp_audit_tail.go`
 
 Appends and tail reads serialize across processes through a dedicated `audit.lock` file
 (separate from `audit.log`, never rotated). `appendAuditInternal` takes the in-process
-`auditMu`, then `LOCK_EX` on `audit.lock`. `tailAudit` takes `auditMu`, then `LOCK_SH` on
+`auditMu`, then `LOCK_EX` on `audit.lock`. `tailAuditContext` (wrapped by `tailAudit`)
+takes `auditMu`, then `LOCK_SH` on
 a freshly-opened `audit.lock` fd, a distinct open file description (OFD) from the
 writer's cached fd, so flock self-conflicts work in-process.
 
@@ -34,7 +35,7 @@ above the 32 MiB defensive cap are refused before reading. A non-positive tail r
 retains the full-history behavior within that cap.
 
 Do not open `audit.log` for write outside `appendAuditInternal`, or read it outside
-`tailAudit`.
+`tailAuditContext` / `tailAudit`.
 
 Audit writes are fail-open: on the first storage error in a process lifetime (excluding
 context cancellation), `AppendAuditContext` prints a single warning to stderr
@@ -50,36 +51,40 @@ audit stream.
 
 ## The AI-visible allowlist
 
-The AI's view of `mcp_run` and `network_allowed` messages passes through a closed
-allowlist (`aiAuditMessageAllowlist`) in `filterAuditMessageForAI`. Only the `timed_out`
-token survives. Stripped:
+The AI's view of `mcp_run`, `network_allowed`, and `set` (`key=value`-shaped messages;
+`set` is CLI-only today and dropped by the caller filter, listed here to future-proof the
+gate) passes through a closed allowlist (`aiAuditMessageAllowlist`) in
+`filterAuditMessageForAI`. Only the `timed_out` token survives. Stripped:
 
 | Token | Oracle it would give the AI |
 | --- | --- |
 | `raw_exit` | Per-call exit-code oracle. |
 | `elapsed_ms` | Wall-clock timing oracle. |
 | `stdout_truncated` / `stderr_truncated` | Output-volume oracle (1 bit/call). |
-| `network_allowed` `command=` / `args=` | AI-supplied bytes echoed back. |
+| `network_allowed` `command=` / `args=` | Command basename and argument count (`len(input.Args)`). |
 
 These tokens are still recorded for the operator (visible via `opq audit`) as
 diagnostics; they are only stripped on the way to the AI. Adding a key to the allowlist,
-or a new action to the coverage gate in `filterAuditLineForAI`, widens the audit channel,
-and each entry needs a one-line justification that the AI seeing it does not enable a side
-channel.
+or a new action to the `switch` statement (the coverage gate) in
+`filterAuditLineForAISkipNonce`, widens the audit channel, and each entry needs a one-line
+justification that the AI seeing it does not enable a side channel.
 
 Bare-token taxonomy actions (for example `denied` with `env_blocked`) intentionally bypass
-the allowlist; the allowlist's bare-token rule would otherwise drop their entire payload,
-and they carry no AI-exploitable detail.
+the allowlist because the allowlist drops any token without `=`. **Known gap (ESCALATED):**
+because `ActionDenied` bypasses the allowlist, `run_with_secrets` policy denials
+(`secret_revoked`, `secret_expired`, `not_found`, `backend_error` written by
+`sanitizePolicyErr`) are currently visible to the AI via `audit_tail`, exposing the state
+that the `run_with_secrets` response collapses to `not_found: <name>`.
 
 ## audit_tail is itself audited
 
-`handleAuditTail` calls `AppendAudit` with `Action: audit_tail` and a 128-bit `crypto/rand`
-nonce before invoking `tailAudit`, so an AI scraping the operator's log is itself visible
-in the log.
+`handleAuditTail` calls `AppendAuditContext` with `Action: audit_tail` and a 128-bit
+`crypto/rand` nonce before invoking `tailAuditContext`, so an AI scraping the operator's
+log is itself visible in the log.
 
-The self-entry is stripped from the AI's response window by `stripSelfAuditTailEntry`,
-which scans the filtered slice for an `audit_tail` row whose `nonce` matches this call's
-nonce, position-independent. The old PID-based match was fragile: a concurrent
+The self-entry is stripped from the AI's response window by `filterAuditLineForAISkipNonce`,
+which drops any `audit_tail` row whose `nonce` matches this call's nonce during filtering,
+position-independent (without marshaling the discarded row). The old PID-based match was fragile: a concurrent
 `AppendAudit` could displace the self-entry from the last-line slot, and PID reuse could
 match a prior process's row. On the rare `crypto/rand` failure the nonce stays empty and
 the strip becomes a no-op (a one-row bookkeeping leak, preferred to a panic). Older

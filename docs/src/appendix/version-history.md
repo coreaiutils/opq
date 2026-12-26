@@ -4,7 +4,56 @@
 review closing confirmed exploits. This appendix records that history so the reasoning
 behind each control is preserved.
 
-## v2.0.2 (current)
+## Unreleased (`fix/v2.0.5-review-findings`)
+
+Pending review-driven hardening on top of `v2.0.4`:
+
+- **Redactor heap hygiene & short-form EOL rule:** Removed cached `prefix8` integer from
+  `redactSecret` so slice growth cannot abandon unwiped prefix copies on the heap (8-byte
+  checks now read directly from `s.value`); short encoded forms (`len <= 8`) hold across
+  line breaks only once `f.matched >= 2` so 1-byte EOL coincidences do not stall peers.
+- **Policy clock & error taxonomy:** `storeSecretChecked` samples `nowFn()` post-lock and
+  post-inspect (keeping deterministic inclusive expiry boundaries exact); precondition
+  refusals wrap `setPreconditionError` and audit as `precondition_failed` instead of
+  `backend_error`.
+- **Retryable account-home lookup:** `policyHomeDir` caches successful lookups only so
+  transient OS account database errors recover on retry.
+- **Doctor metadata lock re-list:** `doctorTryReadOnlyPolicyLock` returns whether the lock
+  was acquired; `doctorCheckMetadata` re-lists keys under `LOCK_SH` so concurrent `meta/`
+  creations are not skipped (while avoiding an extra `List` on fresh installs).
+- **Single-pass `audit_tail` self-strip:** `filterAuditLineForAISkipNonce` drops the
+  self-entry during filtering without marshaling the discarded row.
+- **Prune value-key pass:** Default `opq prune` (without `--include-revoked`) collects
+  value keys directly and skips orphaned expired `meta/` entries.
+
+## v2.0.4 (current)
+
+Hardens policy and redaction invariants, speeds up `RedactingWriter`, deduplicates helper
+paths, and adds property tests (`property_test.go`).
+
+### Changes
+
+- **`parseTTL` sub-nanosecond guard:** Rejects fractional day/week inputs that truncate to
+  `<= 0` after `time.Duration(ns)` conversion (e.g. `1e-15d`).
+- **Atomic `set` preconditions:** `storeSecretChecked` re-checks `--no-clobber` and
+  `--keep-ttl` under the exclusive `policy.lock` in both piped and TTY modes.
+- **O(1) metadata listing:** `collectLogicalAndMetaKeys` skips `loadMeta` (and prune lock
+  cycles) when `meta/<name>` is absent from `backend.List`.
+- **`RedactingWriter` speedup (2–6.8×):** Replaced `overlaps` map with ID-indexed slice,
+  added L1 `secondMask`/`hasSingleByte` 2-byte prefilter, fast-pathed `commonPrefixLen`
+  inside wrapped `advance()`, hoisted `heldAt` out of the non-candidate skip loop, and
+  fast-pathed small `countBreaks` slices.
+- **Non-redactor trims & cleanup:** Cached `policyHomeDir`, single-pass JSON in
+  `handleAuditTail`, single `$PATH` scan via `resolveExecutable`, removed dead
+  `ActionMigrate` / `uiStyler.cyan` / 5 prefix-redundant `blockedEnv` entries (`120 → 115`),
+  and merged `pruneSecretIncludingRevoked` into `pruneSecretWithMode`.
+
+## v2.0.3
+
+- **Homebrew cask fix:** Replaced deprecated `postflight` block with Homebrew install steps
+  in `.goreleaser.yaml`; bumped GoReleaser to `2.20.6`.
+
+## v2.0.2
 
 Closes gaps in output redaction and fixes a hang in the example policy proxy. Upgrade if a
 child process prints secrets as base64, hex, or multiline text.

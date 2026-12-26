@@ -76,14 +76,15 @@ Reads secrets you manage in the Proton Pass app by shelling out to the official
 [`pass-cli`](https://protonpass.github.io/pass-cli/). `get`, `list`, `info`, `exec`,
 `run_with_secrets`, and `list_secrets` work; `set`, `delete`, `revoke`, and `--ttl`
 return a read-only error (`ErrBackendReadOnly`; manage items in the Pass app instead).
-`prune` exits `0` with `0 secret(s) pruned` because companion `meta/` lookups
-short-circuit on the read-only backend. Configure with `OPQ_PROTON_VAULT` (required: the
+`prune` exits `0` with `0 secret(s) pruned` because `List()` never emits `meta/` keys,
+so `cmd_prune.go` skips items without calling `loadMeta`. Configure with `OPQ_PROTON_VAULT` (required: the
 vault name to read), `OPQ_PROTON_FIELD` (default `password`), and optionally
 `OPQ_PROTON_PASS_CLI` (the binary path). Authenticate `pass-cli` first, e.g.
 `PROTON_PASS_PERSONAL_ACCESS_TOKEN=… pass-cli login`; `opq` does not manage that session.
 Requires a paid Proton plan. Because policy items can't be written, a Proton secret has no
 TTL/revocation. opq addresses items by title, so each title must be unique within the vault;
-if two items share a title, opq refuses to return either (rename one in the Pass app). Only
+`List()` deduplicates repeated titles, while `Get()` fails closed as ambiguous if two items
+share a title (rename one in the Pass app). Only
 titles matching opq's secret-name rules (`[A-Za-z0-9_.-]{1,128}`, no spaces) can be
 referenced by `get`/`exec`; non-matching titles are omitted from `list` and
 `list_secrets` as well. A value that ends in a newline can't round-trip through

@@ -35,8 +35,8 @@ Any name starting with one of these is blocked:
 
 ## Blocked exact names (selected)
 
-`env_policy.go` currently blocks **120** exact variable names across **8** prefix families
-above and the categories below:
+`env_policy.go` currently blocks **115** exact variable names (across the categories
+below) in addition to the **8** prefix families above:
 
 | Category | Names |
 | --- | --- |

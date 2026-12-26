@@ -57,10 +57,9 @@ type truncatedReporter interface {
 }
 
 type redactSecret struct {
-	id      int
-	name    string
-	value   []byte
-	prefix8 uint64 // first 8 bytes of unwrapped forms with len >= 8
+	id    int
+	name  string
+	value []byte
 	// wrapped marks encoded text, which tools such as base64 and xxd break
 	// across lines at a column unrelated to the value.
 	wrapped bool
@@ -307,9 +306,6 @@ func (r *RedactingWriter) register(entry redactSecret) {
 		}
 	}
 	entry.id = len(r.secrets)
-	if !entry.wrapped && len(entry.value) >= 8 {
-		entry.prefix8 = binary.LittleEndian.Uint64(entry.value)
-	}
 	if len(entry.value) == 1 {
 		r.hasSingleByte[first] = true
 	} else {
@@ -510,10 +506,6 @@ func (r *RedactingWriter) Destroy() {
 		for i := range r.secrets {
 			memguard.WipeBytes(r.secrets[i].value)
 			r.secrets[i].value = nil
-			r.secrets[i].prefix8 = 0
-		}
-		for c := range r.candidates {
-			clear(r.candidates[c])
 		}
 	}
 	r.patternRefs = nil
@@ -615,7 +607,10 @@ func (r *RedactingWriter) scan(work []byte, finalize bool) (out []byte, keepFrom
 				if checkC1 && len(s.value) > 1 && c1 != s.value[1] {
 					continue
 				}
-				if has8 && !s.wrapped && len(s.value) >= 8 && w8 != s.prefix8 {
+				// Read directly from s.value (wiped on Destroy) rather than
+				// caching an integer prefix inside the slice element, which
+				// append() would abandon unwiped on growth.
+				if has8 && !s.wrapped && len(s.value) >= 8 && w8 != binary.LittleEndian.Uint64(s.value) {
 					continue
 				}
 				forms = append(forms, pendingForm{secret: s})
@@ -650,9 +645,15 @@ func (r *RedactingWriter) scan(work []byte, finalize bool) (out []byte, keepFrom
 				pendingChars = max(pendingChars, f.matched)
 				if len(f.secret.value) <= fragmentMinLen {
 					// Short encoded forms (e.g. 6-char RawStdEncoding of a 4-byte
-					// secret) must not release a partial line prefix, or almost
-					// the entire secret leaks before the closing chunk arrives.
-					pendingLine = false
+					// secret) must not release a multi-character prefix across
+					// a line break, or almost the entire secret leaks before the
+					// closing chunk arrives. Keep releasing 1-byte EOL matches
+					// so ordinary lines ending in a base64/hex char do not hang.
+					if f.matched >= 2 {
+						pendingLine = false
+					} else {
+						pendingLine = pendingLine && len(rest) > f.matched
+					}
 				} else if f.matched < fragmentMinLen {
 					pendingLine = pendingLine && len(rest) > f.matched // crosses a line break
 				} else {

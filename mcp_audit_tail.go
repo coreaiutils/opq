@@ -4,7 +4,7 @@
 // filterAuditLineForAI. The read is itself audited (with a per-call random
 // nonce) BEFORE it runs, so an AI scraping operator activity is visible in the
 // log; the just-written self-entry is then stripped from the AI's window by
-// nonce match (position-independent; see stripSelfAuditTailEntry).
+// nonce match (position-independent; see filterAuditLineForAISkipNonce).
 package main
 
 import (
@@ -88,14 +88,9 @@ func handleAuditTail(ctx context.Context, _ *mcp.CallToolRequest, input auditTai
 	// design promises).
 	filtered := make([]string, 0, len(lines))
 	for _, line := range lines {
-		out, ev, ok := filterAuditLineForAIWithEvent(line)
-		if !ok {
-			continue
+		if out, ok := filterAuditLineForAISkipNonce(line, nonce); ok {
+			filtered = append(filtered, out)
 		}
-		if nonce != "" && ev.Action == ActionAuditTail && ev.Nonce == nonce {
-			continue
-		}
-		filtered = append(filtered, out)
 	}
 	// Return at most the requested n entries (last n after filter).
 	if len(filtered) > n {

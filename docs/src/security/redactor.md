@@ -31,12 +31,21 @@ the last characters of almost any line could be the start of one. Holding them w
 stall a peer that waits for the complete line. When a possible form crosses a line break
 with fewer than 8 characters matched, those bytes are released at once and the redactor
 remembers them, so the rest of the form is still redacted if it arrives in the next write.
+The exception is short encoded forms whose full length is at most 8 characters
+(`fragmentMinLen`, such as the 6-character unpadded base64 of a 4-byte secret): once at
+least 2 characters match, those bytes are held across line breaks so nearly the entire
+secret cannot leak before the closing chunk arrives (1-byte end-of-line matches still
+release).
 
 ## Overlapping secrets
 
 If two stored secrets overlap (`ABC` and `BCD` are both registered and the subprocess
-prints `ABCD`), both are redacted, producing `[REDACTED:S1][REDACTED:S2]`. `scan()` indexes candidate forms by their first byte, so unrelated forms are skipped. It
-uses two cursors: `i` advances one byte per iteration so every position is tested as a
+prints `ABCD`), both are redacted, producing `[REDACTED:S1][REDACTED:S2]`. `scan()` indexes
+candidate forms by their first byte, filters `(c0, c1)` misses through an L1-resident
+2-byte bitset (`secondMask`, plus `hasSingleByte` for 1-byte forms), and rejects
+unwrapped forms with `len >= 8` via a direct 8-byte `binary.LittleEndian.Uint64(s.value)`
+compare. Overlap records live in a lazily allocated `[]overlap` slice indexed by form ID.
+It uses two cursors: `i` advances one byte per iteration so every position is tested as a
 possible secret start, and `emitUpTo` tracks how far the current match extends, so
 bytes inside a match that do not begin a new secret are suppressed rather than emitted.
 A form fully inside a match of the same secret adds no second token.
@@ -96,8 +105,11 @@ The source `Buffer` uses locked memory. The redactor's matching forms and stream
 scratch are mutable byte slices on the ordinary Go heap, so they are **not** covered
 by `memguard`'s page locking. Encodings are built directly into byte slices, duplicate
 forms are wiped immediately, and consumed input and output scratch are wiped after
-each write or flush. Replacing scratch storage wipes its old backing array; `Destroy`
-wipes the remaining partial prefix, scratch, patterns, and repetition tables.
+each write or flush. Unwrapped 8-byte prefix checks read directly from `s.value` rather
+than copying prefix integers into candidate structs, so slice growth via `append` cannot
+abandon unwiped prefix bytes on the heap. Replacing scratch storage wipes its old backing
+array; `Destroy` wipes the remaining partial prefix, scratch, patterns, lookup masks
+(`secondMask`, `hasSingleByte`), and `overlaps` repetition tables.
 
 This reduces plaintext lifetime but does not guarantee that every copy is locked or
 wiped. In particular, Go's `os/exec` API requires environment strings, and clearing
@@ -119,5 +131,8 @@ streaming guarantees when changing either optimization.
 
 `redact_test.go` covers byte-by-byte writes, split writes, overlapping and
 self-overlapping secrets, each encoded form, shared-pattern destruction, and scratch
-wiping. `FuzzRedactEncodedChunkBoundaries` exercises arbitrary chunk boundaries across
-registered forms. Changes to `scan()` or form expansion need to keep those passing.
+wiping. `property_test.go` covers short-form wrapped newline holds, 1-byte EOL release,
+raw/wrapped chunk-size invariants, `NewRedactingWriterPair` refcounted wipes, and
+`secondMask`/`hasSingleByte` zeroing. `FuzzRedactEncodedChunkBoundaries` exercises
+arbitrary chunk boundaries across registered forms. Changes to `scan()` or form expansion
+need to keep those passing.

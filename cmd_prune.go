@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"time"
 )
 
@@ -36,17 +37,22 @@ func (c *PruneCmd) runWith(ctx context.Context, backend Backend, stdout, stderr 
 		return err
 	}
 
-	allNames, hasMeta := collectLogicalAndMetaKeys(keys)
 	var names []string
+	var hasMeta map[string]bool
 	if c.IncludeRevoked {
-		names = allNames
+		names, hasMeta = collectLogicalAndMetaKeys(keys)
 	} else {
+		hasMeta = make(map[string]bool)
+		var valueKeys []string
 		for _, k := range keys {
-			if !isMetaKey(k) {
-				names = append(names, k)
+			if base, ok := secretNameFromMetaKey(k); ok {
+				hasMeta[base] = true
+			} else {
+				valueKeys = append(valueKeys, k)
 			}
 		}
-		names = collectLogicalSecretNames(names)
+		slices.Sort(valueKeys)
+		names = slices.Compact(valueKeys)
 	}
 
 	pruned := 0

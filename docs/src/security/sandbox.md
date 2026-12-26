@@ -21,7 +21,7 @@ against earlier versions; the hardening history is in the
 
 | Profile | `isolation` | Network | Filesystem |
 | --- | --- | --- | --- |
-| `SandboxNet` | `"net"` or `"readonly"` (default) | `--unshare-net` | `--ro-bind / /` + masks |
+| `SandboxNet` | `"net"` or `"readonly"` (default) | `--unshare-net` | `--ro-bind / /` + socket/audit/`policyDir` masks |
 | `SandboxNetAllowed` | `"net"` / `"readonly"` + `allow_network:true` | (no `--unshare-net`) | identical to `SandboxNet` |
 | `SandboxFull` | `"full"` | `--unshare-all` | tmpfs `/home` + `/tmp`; minimal ro-binds |
 | `SandboxNone` | (n/a) | none | none (CLI default when `--sandbox` is not given) |
@@ -105,7 +105,9 @@ socket family: `S.gpg-agent`, `.ssh`, `.extra`, `.browser`, `.scdaemon`) and
 `$HOME/.docker/run/docker.sock` (`--bind /dev/null`, rootless Docker). Without these, the
 same `connect(2)` reachability let an AI sign arbitrary payloads as the operator or drive
 rootless Docker. When `$HOME` is unset, the home-dir masks fail open (the broader `/run`
-masks still apply) rather than refusing every call.
+masks still apply) rather than refusing every call. On macOS, Seatbelt similarly skips
+`homeCredentialReadDenies` (and non-`/Users` `$HOME` denies under `SandboxFull`) when
+`$HOME` is unset or empty.
 
 ### The /var/run symlink gotcha
 
@@ -116,8 +118,9 @@ policy applies to the runtime-socket list.
 
 ## SandboxFull
 
-`--unshare-all` with explicit ro-binds only (`/usr`, `/etc`, `/lib*`, `/bin`, `/sbin`), a
-writable tmpfs `/home` and `/tmp`. Because it tmpfs-masks `/home` and binds nothing else,
+`--unshare-all` with explicit ro-binds only (`/usr`, `/etc`, `/lib*`, `/bin`, `/sbin`),
+writable tmpfs `/home` and `/tmp`, `--cap-drop ALL`, and forced `HOME=/tmp` with a
+minimal `PATH`. Because it tmpfs-masks `/home` and binds nothing else,
 it does not need the explicit audit-dir or home-dir socket masks; those paths are not in
 the sandbox view. Use it when the subprocess should not see the host filesystem at all.
 
