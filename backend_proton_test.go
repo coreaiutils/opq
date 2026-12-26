@@ -263,3 +263,32 @@ func TestExecProtonRunner_DropsStderr(t *testing.T) {
 		t.Fatalf("error should name the subcommand: %q", err.Error())
 	}
 }
+
+func TestWipeBuffer_WipesAbandonedArraysAndCapacity(t *testing.T) {
+	var wb wipeBuffer
+	// Empty/nil wipe is a safe no-op.
+	wb.wipe()
+	if _, err := wb.Write([]byte("secret-1")); err != nil {
+		t.Fatal(err)
+	}
+	firstBacking := wb.data[:cap(wb.data)]
+	// Force growth past initial capacity so appendRedactionOutput wipes firstBacking.
+	if _, err := wb.Write([]byte(strings.Repeat("X", cap(firstBacking)+64))); err != nil {
+		t.Fatal(err)
+	}
+	for i, b := range firstBacking {
+		if b != 0 {
+			t.Fatalf("abandoned backing byte %d = %d, want 0", i, b)
+		}
+	}
+	finalBacking := wb.data[:cap(wb.data)]
+	wb.wipe()
+	for i, b := range finalBacking {
+		if b != 0 {
+			t.Fatalf("final backing byte %d = %d, want 0", i, b)
+		}
+	}
+	if wb.data != nil {
+		t.Fatal("expected wb.data to be nil after wipe")
+	}
+}

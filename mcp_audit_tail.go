@@ -11,7 +11,6 @@ import (
 	"context"
 	cryptorand "crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -116,47 +115,4 @@ func generateAuditNonce() string {
 		return ""
 	}
 	return hex.EncodeToString(buf[:])
-}
-
-// stripSelfAuditTailEntry scans the filtered audit lines and removes
-// every ActionAuditTail entry whose Nonce matches the provided value.
-// Returns the input unchanged if nonce is empty (graceful degradation
-// path when crypto/rand fails) or no match is found.
-//
-// Why scan instead of strip-last (joint-review 2026-05 P3):
-// handleAuditTail writes its self-entry BEFORE reading the log, but a
-// concurrent AppendAudit (CLI process, another MCP handler, etc.) can
-// land between our write and our read, so our entry may then sit anywhere
-// in the filtered window, not just at the end. A position-based strip
-// either misses our entry (leak) or strips the wrong line (incorrect
-// truncation of operator activity). Nonce-based matching is immune to
-// reordering and to PID reuse (a previous process that wrote an
-// audit_tail entry with the same PID is no longer our concern).
-//
-// Duplicate nonces would indicate a catastrophic RNG failure (128 bits
-// of crypto/rand output colliding). We strip ALL matches rather than
-// stop at the first: a defensive choice that costs nothing in the
-// success path (zero duplicates) and avoids surfacing a duplicate-row
-// puzzle to the AI in the failure path. Malformed JSON entries pass
-// through unchanged.
-func stripSelfAuditTailEntry(filtered []string, nonce string) []string {
-	if nonce == "" {
-		return filtered
-	}
-	out := make([]string, 0, len(filtered))
-	for _, line := range filtered {
-		var ev AuditEvent
-		if err := json.Unmarshal([]byte(line), &ev); err != nil {
-			// Malformed lines pass through; the AI-visible filter would
-			// already have dropped them upstream if they were invalid.
-			out = append(out, line)
-			continue
-		}
-		if ev.Action == ActionAuditTail && ev.Nonce == nonce {
-			// Strip this entry.
-			continue
-		}
-		out = append(out, line)
-	}
-	return out
 }

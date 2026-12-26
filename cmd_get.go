@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"golang.org/x/term"
@@ -41,13 +44,33 @@ func (c *GetCmd) Run() error {
 		return fmt.Errorf("invalid secret name %q (must match [A-Za-z0-9_.-]{1,128})", c.Name)
 	}
 
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	defer stop()
+
+	// Closing this call's terminal interrupts its confirmation read on signal.
+	// Join the callback before returning; no background reader outlives Run.
+	var stopTTYClose func() bool
+	ttyClosed := make(chan struct{})
 	cfg := retypeGateConfig{
-		stdoutIsTTY:    term.IsTerminal(int(os.Stdout.Fd())),
-		envHumanFlag:   os.Getenv(envHumanConfirm),
-		openConfirmTTY: openControllingTTY,
+		stdoutIsTTY:  term.IsTerminal(int(os.Stdout.Fd())),
+		envHumanFlag: os.Getenv(envHumanConfirm),
+		openConfirmTTY: func() (io.Reader, io.Writer, io.Closer, error) {
+			r, w, closer, err := openControllingTTY()
+			if err == nil {
+				stopTTYClose = context.AfterFunc(ctx, func() { defer close(ttyClosed); _ = closer.Close() })
+			}
+			return r, w, closer, err
+		},
 	}
-	if userReason, auditReason, err := checkRetypeGate(cfg, confirmInputPrompt, c.Name, errInteractiveGate); err != nil {
-		_ = AppendAudit(AuditEvent{Action: ActionDenied, SecretName: c.Name, Caller: callerTag(), Message: "get_plaintext_refused:" + auditReason})
+	userReason, auditReason, err := checkRetypeGate(cfg, confirmInputPrompt, c.Name, errInteractiveGate)
+	if stopTTYClose != nil && !stopTTYClose() {
+		<-ttyClosed
+	}
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		_ = AppendAuditContext(ctx, AuditEvent{Action: ActionDenied, SecretName: c.Name, Caller: callerTag(), Message: "get_plaintext_refused:" + auditReason})
 		return fmt.Errorf("refusing to release plaintext secret (%s). "+
 			"This command is gated to human operators: stdout must be a TTY, "+
 			"%s=1 must be set inline on the command (do NOT export it), and you "+
@@ -55,19 +78,27 @@ func (c *GetCmd) Run() error {
 			"Use `opq exec` to use the secret without exposing the value", userReason, envHumanConfirm)
 	}
 
-	ctx := context.Background()
 	backend, err := OpenDefaultBackend()
 	if err != nil {
 		return err
 	}
 	val, err := resolveSecret(ctx, backend, c.Name, time.Now().UTC())
 	if err != nil {
-		_ = AppendAudit(AuditEvent{Action: ActionDenied, SecretName: c.Name, Caller: callerTag(), Message: sanitizePolicyErr(err)})
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
+		_ = AppendAuditContext(ctx, AuditEvent{Action: ActionDenied, SecretName: c.Name, Caller: callerTag(), Message: sanitizePolicyErr(err)})
 		return err
 	}
 	defer val.Destroy()
 
-	_ = AppendAudit(AuditEvent{Action: ActionGet, SecretName: c.Name, Caller: callerTag()})
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	_ = AppendAuditContext(ctx, AuditEvent{Action: ActionGet, SecretName: c.Name, Caller: callerTag()})
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
 	// Write directly to the TTY; do not use fmt.Println which goes through
 	// formatting that may allocate string copies.

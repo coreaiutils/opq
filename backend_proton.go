@@ -80,6 +80,23 @@ func openProtonBackend() (Backend, error) {
 
 func (b *protonBackend) Name() string { return "proton-pass" }
 
+// wipeBuffer accumulates bytes while wiping any abandoned backing array on
+// growth (reusing appendRedactionOutput), so pass-cli 1.x JSON output that
+// embeds secret values never lingers unwiped on the Go heap.
+type wipeBuffer struct {
+	data []byte
+}
+
+func (w *wipeBuffer) Write(p []byte) (int, error) {
+	w.data = appendRedactionOutput(w.data, p)
+	return len(p), nil
+}
+
+func (w *wipeBuffer) wipe() {
+	memguard.WipeBytes(w.data[:cap(w.data)])
+	w.data = nil
+}
+
 // execProtonRunner runs pass-cli, capturing stdout and DISCARDING stderr.
 // pass-cli stderr can echo item data, and any error opq surfaces (operator
 // stderr, audit) must never carry secret-adjacent bytes, so the error names
@@ -88,21 +105,21 @@ func execProtonRunner(ctx context.Context, name string, args ...string) ([]byte,
 	ctx, cancel := context.WithTimeout(ctx, protonCommandTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
-	var out bytes.Buffer
+	var out wipeBuffer
 	cw := newCappedWriter(&out, maxProtonOutput)
 	cmd.Stdout = cw
 	cmd.Stderr = io.Discard
 	if err := cmd.Run(); err != nil {
-		memguard.WipeBytes(out.Bytes()) // partial output may be secret-bearing
+		out.wipe() // partial output may be secret-bearing
 		return nil, fmt.Errorf("pass-cli %s failed", subcommandLabel(args))
 	}
 	if cw.Truncated() {
 		// Fail closed rather than return a truncated (and possibly
 		// secret-bearing) value once the cap is hit.
-		memguard.WipeBytes(out.Bytes())
+		out.wipe()
 		return nil, fmt.Errorf("pass-cli %s output exceeded %d bytes", subcommandLabel(args), maxProtonOutput)
 	}
-	return out.Bytes(), nil
+	return out.data, nil
 }
 
 // subcommandLabel returns a non-sensitive label (e.g. "item view") for error

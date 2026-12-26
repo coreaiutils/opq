@@ -232,25 +232,45 @@ func ensureAuditFileLocked() (*os.File, error) {
 }
 
 // ensureAuditLockFileLocked opens (and caches, process-global) the
-// rotation-immune lock file used by writers for cross-process
-// serialization. Caller MUST hold auditMu. The fd is intentionally
-// never closed during process lifetime; O_CLOEXEC ensures it does not
-// leak across exec. Readers use openAuditLockReaderLocked instead; see
-// the note there about Linux flock semantics on the same
-// open-file-description.
+// rotation-immune lock file used by writers for cross-process serialization,
+// reopening if XDG_STATE_HOME changes or the lock file is replaced/unlinked.
+// Caller MUST hold auditMu. O_CLOEXEC ensures the fd does not leak across exec.
+// Readers use openAuditLockReaderLocked instead; see the note there about Linux
+// flock semantics on the same open-file-description.
 func ensureAuditLockFileLocked() (*os.File, error) {
-	if auditLockFile != nil {
-		return auditLockFile, nil
-	}
 	path, err := auditLogPath()
 	if err != nil {
 		return nil, err
 	}
 	dir := filepath.Dir(path)
+	lockPath := filepath.Join(dir, auditLockFileName)
+	if auditLockFile != nil {
+		cached, err := auditLockFile.Stat()
+		if err != nil {
+			_ = auditLockFile.Close()
+			auditLockFile = nil
+			return nil, fmt.Errorf("stat cached audit lock: %w", err)
+		}
+		current, err := os.Lstat(lockPath)
+		if err != nil && !os.IsNotExist(err) {
+			return nil, fmt.Errorf("stat active audit lock: %w", err)
+		}
+		if err == nil {
+			if current.Mode()&os.ModeSymlink != 0 {
+				return nil, fmt.Errorf("audit lock %q is a symlink, refusing", lockPath)
+			}
+			if os.SameFile(cached, current) {
+				return auditLockFile, nil
+			}
+		}
+		// Path changed, unlinked, or replaced externally: retire old fd before
+		// opening the active lock file so writers never serialize on a stale inode.
+		_ = auditLockFile.Close()
+		auditLockFile = nil
+	}
 	if err := prepareAuditDir(dir); err != nil {
 		return nil, err
 	}
-	lockPath := filepath.Join(dir, auditLockFileName)
 	flags := os.O_CREATE | os.O_RDWR | syscall.O_NOFOLLOW | syscall.O_CLOEXEC
 	f, err := os.OpenFile(lockPath, flags, 0o600)
 	if err != nil {

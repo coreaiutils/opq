@@ -1200,21 +1200,24 @@ func TestStripSelfAuditTailEntry(t *testing.T) {
 		return string(raw)
 	}
 
+	filterAll := func(entries []string, nonce string) []string {
+		var out []string
+		for _, line := range entries {
+			if f, ok := filterAuditLineForAISkipNonce(line, nonce); ok {
+				out = append(out, f)
+			}
+		}
+		return out
+	}
+
 	t.Run("removes single match anywhere in slice", func(t *testing.T) {
-		// Place the self-entry in the MIDDLE of the slice; this is
-		// the race-displacement case (a concurrent writer landed after
-		// our AppendAudit, so the new line(s) are now after us). A
-		// position-based strip would have missed this row.
 		a := mk(ActionList, "")
 		self := mk(ActionAuditTail, "n1")
 		b := mk(ActionMCPRun, "")
-		out := stripSelfAuditTailEntry([]string{a, self, b}, "n1")
+		out := filterAll([]string{a, self, b}, "n1")
 		if len(out) != 2 {
 			t.Fatalf("expected 2 entries, got %d: %v", len(out), out)
 		}
-		// Robust check via Nonce field rather than substring match
-		// (Kimi gate 2): a future change that adds a field whose value
-		// contains "n1" would otherwise pass spuriously.
 		for _, line := range out {
 			var ev AuditEvent
 			if err := json.Unmarshal([]byte(line), &ev); err != nil {
@@ -1227,33 +1230,30 @@ func TestStripSelfAuditTailEntry(t *testing.T) {
 	})
 	t.Run("empty nonce is a no-op", func(t *testing.T) {
 		entries := []string{mk(ActionAuditTail, ""), mk(ActionMCPRun, "")}
-		out := stripSelfAuditTailEntry(entries, "")
+		out := filterAll(entries, "")
 		if len(out) != 2 {
 			t.Errorf("empty nonce must not modify slice; got %v", out)
 		}
 	})
 	t.Run("no match is a no-op", func(t *testing.T) {
 		entries := []string{mk(ActionAuditTail, "other"), mk(ActionMCPRun, "")}
-		out := stripSelfAuditTailEntry(entries, "missing")
+		out := filterAll(entries, "missing")
 		if len(out) != 2 {
 			t.Errorf("non-matching nonce must not modify slice; got %v", out)
 		}
 	})
 	t.Run("only audit_tail action matches", func(t *testing.T) {
-		// A non-audit_tail entry carrying the same nonce must NOT be
-		// stripped; defensive against future code paths that mint
-		// nonces for other actions.
 		entries := []string{mk(ActionMCPRun, "samepid")}
-		out := stripSelfAuditTailEntry(entries, "samepid")
+		out := filterAll(entries, "samepid")
 		if len(out) != 1 {
 			t.Errorf("expected non-audit_tail nonce-bearer to survive; got %v", out)
 		}
 	})
-	t.Run("malformed json is skipped", func(t *testing.T) {
-		entries := []string{"{not json", mk(ActionAuditTail, "n2")}
-		out := stripSelfAuditTailEntry(entries, "n2")
-		if len(out) != 1 || out[0] != "{not json" {
-			t.Errorf("expected malformed to survive, audit_tail to be stripped; got %v", out)
+	t.Run("malformed json is dropped", func(t *testing.T) {
+		entries := []string{"{not json", mk(ActionAuditTail, "n2"), mk(ActionMCPRun, "")}
+		out := filterAll(entries, "n2")
+		if len(out) != 1 || !strings.Contains(out[0], `"mcp_run"`) {
+			t.Errorf("expected malformed and self-entry dropped while mcp_run survives; got %v", out)
 		}
 	})
 }
