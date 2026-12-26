@@ -59,6 +59,14 @@ func filterAuditLineForAISkipNonce(line, skipNonce string) (string, bool) {
 		if ev.Message != "" {
 			ev.Message = filterAuditMessageForAI(ev.Message)
 		}
+	case ActionDenied:
+		// Collapse policy-state tokens so audit_tail cannot undo the
+		// run_with_secrets not_found collapse. Other bare-token denials
+		// (env_blocked, invalid_env_name, ...) stay intact.
+		switch ev.Message {
+		case "secret_revoked", "secret_expired":
+			ev.Message = "not_found"
+		}
 	}
 
 	out, err := json.Marshal(ev)

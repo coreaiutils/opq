@@ -96,15 +96,10 @@ existing secrets remain listed until pruned or deleted).
 
 The AI-facing `run_with_secrets` error collapses revoked, expired, and missing secrets
 into a single `not_found: <name>` token (and `UPDATE-PENDING` returns `backend_error`).
-Distinguishing them in the tool response would re-leak tombstone existence that
-`filterVisibleSecretNames` hides.
-
-> **Known gap (ESCALATED):** `mcp_run.go` logs `ActionDenied` with
-> `Message: sanitizePolicyErr(err)` (`secret_revoked`, `secret_expired`, `not_found`, or
-> `backend_error`), and `filterAuditLineForAISkipNonce` does **not** filter `ActionDenied`.
-> An AI that calls `run_with_secrets` and then `audit_tail` can currently read the
-> underlying policy-state token from the audit entry. See
-> [Audit Log Integrity](./audit-integrity.md#the-ai-visible-allowlist).
+`filterAuditLineForAISkipNonce` likewise collapses `ActionDenied` `secret_revoked` and
+`secret_expired` tokens to `not_found` for AI views, so `audit_tail` cannot undo the
+response collapse. The operator-visible `audit.log` (`opq audit`) retains the exact
+`secret_revoked` / `secret_expired` reason.
 
 ## Why use-count limits are not here
 
